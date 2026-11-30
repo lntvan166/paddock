@@ -54,6 +54,12 @@ test("a tab known only by its number is named with its space", () => {
   expect(toCoreAgent(t, "h")!.name).toBe("gt 2");
 });
 
+test("the first unnamed tab is just its space: no trailing 1", () => {
+  // Reported from use: every one-tab space read "personal 1", "hermesmax 1".
+  const t = term("unnamed", { labels: { "herdr.space": "sp1", "herdr.tab": "tb1", where: "personal / 1" } });
+  expect(toCoreAgent(t, "h")!.name).toBe("personal");
+});
+
 test("an agent's own name still wins over its tab", () => {
   expect(toCoreAgent(f.reporting!, "h")!.name).toBe("api-refactor");
 });

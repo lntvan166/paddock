@@ -45,7 +45,8 @@ export function spaceLabel(labels: Record<string, string>): string | null {
 /**
  * What the app calls an unnamed agent: its tab, from `where`. A tab the
  * operator never named is known by its number ("gt / 2"), which alone is no
- * name, so it is said with its space ("gt 2").
+ * name, so it is said with its space ("gt 2"); the first tab is the space
+ * alone ("gt / 1" is "gt").
  */
 export function tabName(labels: Record<string, string>): string | null {
   const where = labels["where"];
@@ -54,7 +55,11 @@ export function tabName(labels: Record<string, string>): string | null {
   if (i === -1) return null;
   const tab = where.slice(i + 3).trim();
   if (!tab) return null;
-  return /^\d+$/.test(tab) ? `${where.slice(0, i)} ${tab}` : tab;
+  if (!/^\d+$/.test(tab)) return tab;
+  // The FIRST tab is just its space: a list of "personal 1", "hermesmax 1",
+  // "shopify-indie-app 1", one tab each, read as noise, reported from use.
+  // Tab 2 on keeps its number, so two unnamed tabs of a space still differ.
+  return tab === "1" ? where.slice(0, i) : `${where.slice(0, i)} ${tab}`;
 }
 
 /** The agent's own name, else its tab's, else its address — never its folder. */
