@@ -332,6 +332,12 @@ export interface PaneTerminalHandle {
    * where the delay is attributable to them.
    */
   apply: (lines: string[]) => void;
+  /** How many settled lines are shown below the revealed block now. */
+  sinceOpenCount: () => number;
+  /** See `EarlierContext.markLive`. */
+  markLive: () => void;
+  /** See `EarlierContext.pinScroll`. */
+  pinScroll: () => () => void;
 }
 
 export interface PaneTerminalProps {
@@ -667,7 +673,6 @@ export function PaneTerminal({
     intervalRef.current = floorRef.current;
   }, [paneId]);
 
-  useImperativeHandle(ref, () => ({ apply }), [apply]);
 
   /**
    * A read that succeeded but brought no new screen.
@@ -1003,6 +1008,13 @@ export function PaneTerminal({
       el.scrollTop = Math.max(0, el.scrollHeight - before - peek);
     });
   };
+
+  useImperativeHandle(ref, () => ({
+    apply,
+    sinceOpenCount: () => Math.max(0, (historyFor(paneId)?.settled.length ?? 0) - liveFrom),
+    markLive: () => setLiveFrom(historyFor(paneId)?.settled.length ?? 0),
+    pinScroll,
+  }));
 
   const revealMore = () => {
     const restore = pinScroll();

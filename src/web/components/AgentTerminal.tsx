@@ -18,13 +18,16 @@ import { Button } from "@web/components/shadcn/button";
 import { RowActions } from "@web/components/RowActions";
 import { HISTORY_PAGE, PaneTerminal, type EarlierContext, type PaneTerminalHandle } from "@web/components/PaneTerminal";
 import { recolourTranscript, scrollbackAbove } from "@web/history";
+
+/** After an agent stops, before its history is re-read: its last repaint. */
+const SETTLE_BEFORE_HEAL_MS = 1_500;
 import { hasProse, trimSeen } from "@web/journal-overlap";
 import { NotesField } from "@web/components/NotesField";
 import { ChevronDownIcon, ChevronUpIcon, CloseIcon, CursorIcon } from "@web/components/ui/icons";
 import { ImageIcon, SendIcon } from "@web/components/ui/icons";
 import { Keypad, KeypadToggle } from "@web/components/ui/Keypad";
 import {
-  emptyJournal, journalFor, updateJournal, type JournalState,
+  emptyJournal, journalFor, screenFor, updateJournal, type JournalState,
 } from "@web/pane-cache";
 import { readPrefs, readQuickReplies, type KeypadPref } from "@web/prefs";
 
@@ -882,6 +885,46 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
       </button>
     );
   };
+
+  /**
+   * When the agent stops working, the page's reconstruction is replaced by
+   * the terminal's real history, which the core can read now that the app
+   * is idle. While Claude Code works its screen is rebuilt from snapshots,
+   * and its repaints defeat that: a streamed answer is redrawn with other
+   * line breaks when it finishes (kept twice, the first copy cut mid-line),
+   * and a prompt can fall into a gap. Reported from a phone as a missing
+   * message and a repeated passage in the live view. Healed here, the page
+   * shows as many lines as before, now the true ones, with the scroll pinned.
+   */
+  const wasBusy = useRef(agent.state === "working" || agent.state === "blocked");
+  useEffect(() => {
+    const busy = agent.state === "working" || agent.state === "blocked";
+    const ended = wasBusy.current && (agent.state === "idle" || agent.state === "done");
+    wasBusy.current = busy;
+    if (!ended || agent.origin !== "core" || useJournal) return;
+    let live = true;
+    // A beat for Claude Code's final repaint to land on the mirror.
+    const timer = setTimeout(() => {
+      void readScrollback().then((all) => {
+        const screen = screenFor(agent.agentId)?.lines;
+        const handle = pane.current;
+        if (!live || !screen || !handle) return;
+        const above = scrollbackAbove(all, screen);
+        // Not readable: the reconstruction stays, as it always did.
+        if (!above || above.length === 0) return;
+        const showing = handle.sinceOpenCount() + (scrollback?.shown ?? 0);
+        const restore = handle.pinScroll();
+        setScrollback({ lines: recolourTranscript(above), shown: Math.min(above.length, showing) });
+        setScrollbackUnavailable(false);
+        handle.markLive();
+        restore();
+      }, (err: unknown) => {
+        console.info(`paddock: history for ${agent.agentId} not refreshed (${err instanceof Error ? err.message : String(err)})`);
+      });
+    }, SETTLE_BEFORE_HEAL_MS);
+    return () => { live = false; clearTimeout(timer); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- on the state change only
+  }, [agent.state]);
 
   /** "Show earlier" for an app agent with no journal: see `scrollback`. */
   const scrollbackEarlier = (ctx: EarlierContext) => {
