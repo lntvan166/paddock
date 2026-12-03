@@ -31,7 +31,13 @@ export type DraftRead =
   | { kind: "text"; text: string }
   | { kind: "unknown" };
 
-const RULE = /^─{3,}\s*$/;
+/**
+ * A rule of `─`, or one carrying the session's name near its right end
+ * (`──── probe-label ─`): measured 2026-12-03 after `/rename`, and on a resumed
+ * session titled "Continue last work". The bare pattern missed it, so a named
+ * session's box read as covered and every reply was refused.
+ */
+const RULE = /^─{3,}(?: \S.*? ─+)?\s*$/;
 // Every escape the line holds. Only SGR is expected; anything else is unknown.
 const ESCAPE = /\x1b\[([0-9;]*)([A-Za-z])/g;
 const CHIP = /\[(Pasted text|Image) #\d+/;

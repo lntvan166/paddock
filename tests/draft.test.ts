@@ -114,3 +114,16 @@ test("the login code field is recognised; the /btw overlay and the ordinary box 
   // The prompt without its box is not the field either.
   expect(claudeLoginCodeField(LOGIN.filter((l) => !/[╭│╰]/.test(l)))).toBe(false);
 });
+
+// A named session draws its name into the box's top rule (captured after
+// `/rename`; a resumed session shows "Continue last work"), and its empty box
+// may show `❯` with no suggestion at all.
+test("a box under a rule carrying the session's name is still the box", () => {
+  const named = ["● reply", "", RULE + " Continue last work ─", "❯ ", RULE, ...FOOT];
+  expect(claudeInputVisible(named)).toBe(true);
+  expect(readClaudeDraft(named)).toEqual({ kind: "empty" });
+  expect(readClaudeDraft(["● reply", RULE + " probe-label ─", M + "tiếp đi", RULE, ...FOOT]))
+    .toEqual({ kind: "text", text: "tiếp đi" });
+  // A rule with text in it is still a rule only when it ends in `─`.
+  expect(claudeInputVisible(["● reply", RULE + " not a rule", "❯ ", RULE, ...FOOT])).toBe(false);
+});
