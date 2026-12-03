@@ -17,7 +17,7 @@ import { StatusDot } from "@web/components/AgentRow";
 import { Button } from "@web/components/shadcn/button";
 import { RowActions } from "@web/components/RowActions";
 import { HISTORY_PAGE, PaneTerminal, type EarlierContext, type PaneTerminalHandle } from "@web/components/PaneTerminal";
-import { scrollbackAbove } from "@web/history";
+import { recolourTranscript, scrollbackAbove } from "@web/history";
 import { hasProse, trimSeen } from "@web/journal-overlap";
 import { NotesField } from "@web/components/NotesField";
 import { ChevronDownIcon, ChevronUpIcon, CloseIcon, CursorIcon } from "@web/components/ui/icons";
@@ -878,7 +878,7 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
           void load(journal.cursor, journal.lines.length === 0 && journal.cursor === null);
         }}
       >
-        Show earlier
+        {journalBusy ? "Loading earlier…" : "Show earlier"}
       </button>
     );
   };
@@ -912,11 +912,21 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
               const above = scrollbackAbove(all, ctx.screen);
               if (!above || above.length === 0) {
                 setScrollbackUnavailable(true);
-                ctx.revealMore();
+                // Never a silent tap: with no reconstruction either, the
+                // button would just vanish.
+                if (ctx.remaining > 0) ctx.revealMore();
+                else {
+                  setFeedback({
+                    ok: false,
+                    detail: agent.state === "working" || agent.state === "blocked"
+                      ? "Earlier output can be read once the agent is idle; nothing was loaded."
+                      : "No earlier output was found above this screen.",
+                  });
+                }
                 return;
               }
               const restore = ctx.pinScroll();
-              setScrollback({ lines: above, shown: Math.min(above.length, HISTORY_PAGE) });
+              setScrollback({ lines: recolourTranscript(above), shown: Math.min(above.length, HISTORY_PAGE) });
               // What had settled before the read is inside it.
               ctx.markLive();
               restore();
@@ -930,8 +940,8 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
             });
         }}
       >
-        Show earlier
-        {held && ` · ${left} ${left === 1 ? "line" : "lines"}`}
+        {scrollbackBusy ? "Loading earlier…" : "Show earlier"}
+        {!scrollbackBusy && held && ` · ${left} ${left === 1 ? "line" : "lines"}`}
       </button>
     );
   };

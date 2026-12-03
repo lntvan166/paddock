@@ -52,3 +52,40 @@ test("plain stitched history meets a coloured screen: matched without colour", (
 test("a screen of blank lines is not matched anywhere", () => {
   expect(scrollbackAbove(["a", "", "", "b"], ["", "", "x"])).toBeNull();
 });
+
+test("blank rows at the top of the screen are skipped when matching, and not kept twice", () => {
+  // Measured shape (invented words): the screen opened on TWO blank rows where
+  // the stitched history had one, and a head that included them matched
+  // nowhere, so a long history read as none.
+  const all = ["● earlier", "❯ what next", "", "⏺ A few options:", "  1. flaky-test-fix", "  2. docs-cleanup", "❯ "];
+  const screen = ["", "", "⏺ A few options:", "  1. flaky-test-fix", "  2. docs-cleanup", "❯ "];
+  expect(scrollbackAbove(all, screen)).toEqual(["● earlier", "❯ what next"]);
+});
+
+test("plain history gets Claude Code's colours back, on its own marks only", async () => {
+  const { recolourTranscript } = await import("@web/history");
+  const lines = [
+    "● an answer", "", "❯ fix the flaky test", "  and run it twice", "",
+    "● Web Search(\"flaky test retries\")", "  ⎿  Did 1 search in 5s",
+    "● Bash(npm test)", "  ⎿  Error: exit 1",
+    "  Ran 1 shell command", "✻ Brewed for 17s · done 11:18 AM", "  ❯ not a prompt", "plain words",
+  ];
+  const out = recolourTranscript(lines);
+  const bare = (l: string) => l.replace(/\x1b\[[0-9;]*m/g, "").trimEnd();
+  // Same words, nothing moved.
+  expect(out.map(bare)).toEqual(lines.map((l) => l.trimEnd()));
+  // Prompt and its continuation, on the captured ground.
+  expect(out[2]).toContain("48;2;55;55;55m");
+  expect(out[3]).toContain("48;2;55;55;55m");
+  // A tool call: green dot, bold name; a failed one keeps a grey dot.
+  expect(out[5]).toStartWith("\x1b[38;2;78;186;101m● \x1b[0m\x1b[1mWeb Search\x1b[0m(");
+  expect(out[7]).toStartWith("\x1b[38;2;153;153;153m● ");
+  // An answer's dot is white; results, summaries and timing are grey.
+  expect(out[0]).toStartWith("\x1b[38;2;255;255;255m●");
+  for (const i of [6, 8, 9, 10]) expect(out[i]).toContain("38;2;153;153;153m");
+  // Blanks, an indented `❯` and plain words are untouched.
+  for (const i of [1, 4, 11, 12]) expect(out[i]).toBe(lines[i]!);
+  // A line that already has colour is left as it is.
+  const coloured = "\x1b[2m❯ already styled\x1b[0m";
+  expect(recolourTranscript([coloured])).toEqual([coloured]);
+});

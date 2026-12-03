@@ -1193,6 +1193,22 @@ body {
 }
 .finding b { color: var(--fg); font-weight: 600; }
 
+/* The account's usage limits over the list: one quiet line, each limit's
+   share in the foreground colour, a limit the CLI flags in its state colour. */
+.usage-strip {
+  margin: 0;
+  padding: 0.625rem var(--gutter) 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  font-size: var(--t-xs);
+  color: var(--fg-dim);
+}
+.usage-limit { white-space: nowrap; }
+.usage-percent { color: var(--fg); font-weight: 600; }
+.usage-limit[data-severity="warning"] .usage-percent { color: var(--warn); }
+.usage-limit[data-severity="critical"] .usage-percent { color: var(--danger); }
+
 /* Sentence case at a readable size. It was 11px, bold, uppercase and
    letter-spaced — the stock "eyebrow" every generated dashboard carries, and
    the smallest, loudest type on the screen. */

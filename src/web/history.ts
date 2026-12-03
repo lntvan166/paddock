@@ -94,6 +94,27 @@ function scrollOffset(prev: string[], next: string[]): number | null {
 }
 
 /**
+ * How far `next` moved DOWN relative to `prev` (its top `m` lines are new
+ * above what `prev` began with), or null. The smallest such move, like
+ * `scrollOffset`, and over the same window.
+ */
+function scrollBack(prev: string[], next: string[]): number | null {
+  const window = Math.min(MATCH_WINDOW, Math.floor(prev.length / 2), next.length);
+  if (window === 0) return null;
+  const head = prev.slice(0, window);
+  // Not a blank head: a run of blank lines matches anywhere.
+  if (head.every((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trim() === "")) return null;
+  for (let m = 1; m + window <= next.length; m++) {
+    let hit = true;
+    for (let i = 0; i < window; i++) {
+      if (next[m + i] !== head[i]) { hit = false; break; }
+    }
+    if (hit) return m;
+  }
+  return null;
+}
+
+/**
  * Fold a new snapshot into the history.
  *
  * The first snapshot settles nothing: every line of it is still on screen, and
@@ -113,6 +134,16 @@ export function mergeSnapshot(history: History, snapshot: string[]): History {
 
   const k = scrollOffset(prev, snapshot);
   if (k === null) {
+    // Moved DOWN: lines that had left the top are back. Claude Code does this
+    // when a panel under its input (the subagent list) closes. Measured: the
+    // reconstruction otherwise committed those lines a second time when they
+    // left again, which is the repeated passage reported from a phone. They
+    // are on screen, so they leave the history until they scroll off again.
+    const m = scrollBack(prev, snapshot);
+    if (m !== null && m <= history.settled.length
+      && sameLines(history.settled.slice(history.settled.length - m), snapshot.slice(0, m))) {
+      return { settled: history.settled.slice(0, history.settled.length - m), gaps: history.gaps, last: snapshot };
+    }
     // A full repaint, or several scrolls missed between polls. Appending the
     // old screen would duplicate; appending the new one would lie about
     // ordering. Record the discontinuity and carry on.
@@ -142,12 +173,21 @@ export function scrollbackAbove(all: string[], screen: string[]): string[] | nul
   // Compared without colour: an app's history can arrive as plain text (the
   // core stitches it by scrolling the app) while the screen is coloured.
   const bare = (l: string) => l.replace(SGR, "").trimEnd();
-  const head = body.slice(0, Math.min(3, body.length)).map(bare);
-  // Not a blank head: a run of blank lines matches anywhere.
-  if (head.every((l) => l === "")) return null;
+  // Matched from the screen's first line with text. Blank rows at the top of
+  // a screen do not survive the stitch one for one: measured on a live
+  // Claude Code, the screen opened on two blank rows where its stitched
+  // history had one, so a head that included them matched nowhere and a
+  // 1039-line history read as none.
+  let lead = 0;
+  while (lead < body.length && bare(body[lead]!) === "") lead++;
+  const head = body.slice(lead, lead + 3).map(bare);
   // From the end: the screen is the last thing in the scrollback.
   for (let at = all.length - head.length; at >= 0; at--) {
-    if (head.every((line, i) => bare(all[at + i] ?? "") === line)) return all.slice(0, at);
+    if (!head.every((line, i) => bare(all[at + i] ?? "") === line)) continue;
+    // The blank rows above that line are on the screen: do not keep them twice.
+    let end = at;
+    for (let n = 0; n < lead && end > 0 && bare(all[end - 1]!) === ""; n++) end--;
+    return all.slice(0, end);
   }
   return null;
 }
@@ -159,3 +199,72 @@ function trailingBlank(lines: string[]): number {
   for (let i = lines.length - 1; i >= 0 && lines[i]!.replace(/\x1b\[[0-9;]*m/g, "").trim() === ""; i--) n++;
   return n;
 }
+
+/**
+ * A PLAIN Claude Code scrollback given back the colours Claude Code gives it
+ * on screen. The core stitches an app's history as plain text, so prompts,
+ * tool calls and answers all read alike; asked for from a phone ("this is
+ * where I answered, can it have colour"; "web search had colour too"). Every
+ * SGR here was captured from a live Claude Code (2.1.335) screen:
+ *
+ *  - the operator's prompt, `❯ ` and the lines under it indented by two up to
+ *    a blank line: `❯ ` grey, the words white, on a dark grey ground to the
+ *    width of the block;
+ *  - a tool call, `● Name(args)` (`⏺` on another build): the dot green, the
+ *    name bold. Green says the call succeeded, which plain text cannot show,
+ *    so a call whose result starts "Error" or "Interrupted" keeps a grey dot;
+ *  - an answer's `●`: white;
+ *  - `⎿` results, "Ran 1 shell command"-style summaries and the
+ *    "✻ Brewed for 17s" line: grey.
+ *
+ * Only the line's own marks are coloured, never a guess at its words. A line
+ * that already carries colour is left alone: only plain history needs this.
+ */
+export function recolourTranscript(lines: string[]): string[] {
+  const out = [...lines];
+  const width = Math.max(0, ...lines.map((l) => [...l].length));
+  for (let i = 0; i < out.length; i++) {
+    const line = out[i]!;
+    if (SGR_ANY.test(line)) continue;
+    if (PROMPT.test(line)) {
+      let end = i + 1;
+      while (end < out.length && /^ {2}\S/.test(out[end]!) && !SGR_ANY.test(out[end]!)) end++;
+      for (let j = i; j < end; j++) {
+        const l = out[j]!;
+        const pad = " ".repeat(Math.max(0, width - [...l].length));
+        out[j] = `${PROMPT_MARK}${l.slice(0, 2)}${RESET}${PROMPT_TEXT}${l.slice(2)}${pad}${RESET}`;
+      }
+      i = end - 1;
+      continue;
+    }
+    const call = TOOL_CALL.exec(line);
+    if (call) {
+      const result = out.slice(i + 1, i + 3).find((l) => RESULT.test(l)) ?? "";
+      const failed = /^\s*⎿[\s\u00a0]+(Error|Interrupted)/.test(result);
+      out[i] = `${failed ? GREY : GREEN}${call[1]} ${RESET}${BOLD}${call[2]}${RESET}${line.slice(call[0].length)}`;
+      continue;
+    }
+    if (BULLET.test(line)) { out[i] = `${WHITE}${line.slice(0, 1)} ${RESET}${line.slice(2)}`; continue; }
+    const result = RESULT_MARK.exec(line);
+    if (result) { out[i] = `${GREY}${result[0]}${RESET}${line.slice(result[0].length)}`; continue; }
+    if (GREY_LINE.test(line)) out[i] = `${GREY}${line}${RESET}`;
+  }
+  return out;
+}
+
+const PROMPT = /^❯[ \u00a0]\S/;
+/** `● Web Search(` — a capitalised tool name, then its arguments. */
+const TOOL_CALL = /^([●⏺]) ([A-Z][A-Za-z0-9_ -]*?)(?=\()/;
+const BULLET = /^[●⏺] \S/;
+const RESULT = /^\s*⎿/;
+const RESULT_MARK = /^\s*⎿[\s\u00a0]/;
+/** "✻ Brewed for 17s · done 11:18 AM", "  Ran 1 shell command", "  Read 3 files". */
+const GREY_LINE = /^(?:[✻✽✶✳✢*] \S+ for \d|\s{2}(?:Ran|Read|Searched|Listed|Wrote|Edited|Updated|Fetched|Did) \d+ )/;
+const SGR_ANY = /\x1b\[/;
+const RESET = "\x1b[0m";
+const BOLD = "\x1b[1m";
+const GREY = "\x1b[38;2;153;153;153m";
+const WHITE = "\x1b[38;2;255;255;255m";
+const GREEN = "\x1b[38;2;78;186;101m";
+const PROMPT_MARK = "\x1b[38;2;153;153;153;48;2;55;55;55m";
+const PROMPT_TEXT = "\x1b[38;2;255;255;255;48;2;55;55;55m";

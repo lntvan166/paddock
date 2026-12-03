@@ -1068,3 +1068,29 @@ export interface AgentCommand {
  * one payload contract, imported by both sides, never redeclared on one.
  */
 export type RenderMode = "iframe" | "image" | "text" | "download";
+
+/**
+ * One of the account's usage limits, as Claude Code's own `get_usage` reports
+ * it: the 5-hour session, the week, and a week scoped to one model.
+ */
+export interface UsageLimit {
+  /** "session", "weekly_all", "weekly_scoped", or another kind as reported. */
+  kind: string;
+  /** Short, for the strip: "5h", "Week", or the model's name ("Fable"). */
+  label: string;
+  /** Used, 0-100. */
+  percent: number;
+  /** When it resets, epoch ms; null when not said. */
+  resetsAt: number | null;
+  /** The CLI's own word: "normal", "warning", "critical"; passed through. */
+  severity: string;
+}
+
+/** The account's usage on the machine paddock runs on. */
+export interface UsageReport {
+  /** "team", "max", "pro"…, or null. */
+  plan: string | null;
+  limits: UsageLimit[];
+  /** When the CLI was asked, epoch ms. */
+  readAt: number;
+}

@@ -2,7 +2,7 @@ import type { Origin } from "@shared/origin";
 import type {
   ActionResult, AgentCommand, CloseSpaceResult, CloseTabResult, CreateSpaceResult, CreateTabResult,
   HarnessesResult, HealthBody, HistoryResult, KeyResult, NavKey, OutputResult,
-  PaneOutput, ParsedPrompt, RenderMode, SpaceTree, StartAgentResult,
+  PaneOutput, ParsedPrompt, RenderMode, SpaceTree, StartAgentResult, UsageReport,
 } from "@shared/types";
 
 
@@ -746,4 +746,14 @@ export async function setPushEnabled(enabled: boolean, f: Fetch = fetch): Promis
 export async function unsubscribePush(endpoint: string, f: Fetch = fetch): Promise<void> {
   const res = await request("/api/push/unsubscribe", { endpoint }, f);
   if (!res.ok) throw new Error(`unsubscribe failed (HTTP ${res.status})`);
+}
+
+/** The account's usage limits, or null when this machine cannot read them. */
+export async function fetchUsage(f: Fetch = fetch): Promise<UsageReport | null> {
+  const res = await f("/api/usage", { method: "GET" });
+  if (!res.ok) {
+    const detail = await detailFrom(res);
+    throw new RequestFailed(res.status, detail ?? `request failed: ${res.status}`);
+  }
+  return ((await res.json()) as { usage: UsageReport | null }).usage;
 }

@@ -285,6 +285,24 @@ function handle(url: string, body: Record<string, unknown>, method: string): Res
     return json(demoSettings());
   }
   if (path.endsWith("/api/health")) return json(demoHealth());
+  // Invented numbers, reset times counted from now, so the strip over the
+  // list has something true-shaped to show and nothing of anyone's account.
+  if (path.endsWith("/api/usage")) {
+    const now = Date.now();
+    return json({
+      ok: true,
+      detail: null,
+      usage: {
+        plan: "team",
+        readAt: now,
+        limits: [
+          { kind: "session", label: "5h", percent: 38, resetsAt: now + 2.5 * 3600_000, severity: "normal" },
+          { kind: "weekly_all", label: "Week", percent: 61, resetsAt: now + 3 * 86_400_000, severity: "normal" },
+          { kind: "weekly_scoped", label: "Fable", percent: 12, resetsAt: now + 3 * 86_400_000, severity: "normal" },
+        ],
+      },
+    });
+  }
 
   /**
    * The space tree, derived from the SAME `agents` array the dashboard reads.

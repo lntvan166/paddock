@@ -107,3 +107,22 @@ test("settled history never contains a line still on the live screen", () => {
   const live = new Set(h.last!);
   expect(h.settled.filter((l) => live.has(l))).toEqual([]);
 });
+
+// Measured on a live Claude Code: a panel under its input (the subagent list)
+// opens and closes. Opening pushes the transcript UP; closing brings lines
+// that had left the top BACK. Those lines were committed a second time when
+// they left again: the repeated passage reported from a phone.
+test("lines that come back when the screen moves down are not committed twice", () => {
+  const T = Array.from({ length: 80 }, (_, i) => `transcript line number ${i}`);
+  const screen = (top: number, panel: number) => [
+    ...T.slice(top, top + 20 - panel),
+    ...Array.from({ length: panel }, (_, i) => `panel row ${i}`),
+  ];
+  let h: History = { settled: [], gaps: 0 };
+  // Scrolling, the panel opens (up 3), closes (down 3), scrolling goes on.
+  for (const [top, panel] of [[0, 0], [2, 0], [4, 0], [7, 3], [7, 3], [4, 0], [6, 0], [9, 0], [12, 0]] as const) {
+    h = mergeSnapshot(h, screen(top, panel));
+  }
+  expect(h.settled).toEqual(T.slice(0, 12));
+  expect(h.gaps).toBe(0);
+});

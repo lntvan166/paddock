@@ -14,6 +14,7 @@ import { ReleaseBanner } from "@web/components/ReleaseBanner";
 import { groupAgents, SECTION_ORDER, SECTION_TITLES, SectionHeader } from "@web/components/Section";
 import { staleAttrs } from "@web/components/staleness";
 import { UpdateBar } from "@web/components/UpdateBar";
+import { UsageStrip } from "@web/components/UsageStrip";
 import { dismissedRelease, dismissRelease, shouldShowRelease } from "@web/release-notice";
 
 /**
@@ -115,6 +116,7 @@ export function Dashboard({ active = true }: { active?: boolean }) {
             />
           )}
           <InstallHint />
+          <UsageStrip />
           {agents.length > 0 && <Finding agents={agents} now={now} />}
           <MachineToggle agents={agents} />
 

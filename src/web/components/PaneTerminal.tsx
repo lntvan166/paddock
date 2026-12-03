@@ -262,6 +262,9 @@ export function nextRefreshMs(current: number, changed: boolean, floor: number =
 /** Settled lines revealed per tap of "show earlier" from reconstruction. */
 export const HISTORY_PAGE = 200;
 
+/** Revealed lines left in view after "Show earlier", so the tap shows. */
+const REVEAL_PEEK_LINES = 3;
+
 /**
  * One read of a pane's screen.
  *
@@ -986,9 +989,18 @@ export function PaneTerminal({
 
   const pinScroll = () => {
     const el = paneRef.current;
+    const height = el ? el.scrollHeight : 0;
     const before = el ? el.scrollHeight - el.scrollTop : 0;
     return () => requestAnimationFrame(() => {
-      if (el) el.scrollTop = el.scrollHeight - before;
+      if (!el) return;
+      // Pinned, but with the last few revealed lines left in view. Pinned
+      // exactly, the new lines all landed above the viewport and the screen
+      // looked untouched: reported as "it doesn't load", tapped again and
+      // again, and the whole history opened. A peek shows that it did.
+      const added = el.scrollHeight - height;
+      const line = parseFloat(getComputedStyle(el).lineHeight) || 20;
+      const peek = Math.max(0, Math.min(added, line * REVEAL_PEEK_LINES));
+      el.scrollTop = Math.max(0, el.scrollHeight - before - peek);
     });
   };
 

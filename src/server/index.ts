@@ -1,3 +1,4 @@
+import { createUsageReader, runClaudeUsage } from "@server/usage/claude-usage";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -1312,6 +1313,9 @@ const appDeps = {
   readCommands: DEMO
     ? undefined
     : (cwd: string) => readAgentCommands(cwd, claudeHomes(process.env, homedir())),
+  // Omitted in DEMO for the reason `readCommands` is: a screenshot must not
+  // carry the operator's real usage. And where no `claude` is on the PATH.
+  readUsage: DEMO ? undefined : usageReader(),
   // Omitted in DEMO for the same reason `readCommands` is, but with a sharper
   // edge: a demo that accepted an upload and dropped it would LOOK like it
   // worked. Absent, the route says "not configured" and means it.
@@ -1658,4 +1662,14 @@ if (command === "tunnel") {
     console.error(`paddock: could not clear state file (${String(e)})`),
   );
   process.exit(code);
+}
+
+/** The usage reader, or undefined when this machine has no `claude` CLI. */
+function usageReader() {
+  const bin = Bun.which("claude");
+  if (!bin) {
+    console.info("usage: no claude CLI on the PATH; the limits strip is off");
+    return undefined;
+  }
+  return createUsageReader({ run: () => runClaudeUsage(bin) });
 }

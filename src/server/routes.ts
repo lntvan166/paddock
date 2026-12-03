@@ -38,7 +38,7 @@ import {
   isMachineScope,
   isNavKey,
   type Agent,
-  type AgentCommand,
+  type AgentCommand, UsageReport,
   type HealthBody,
   type NotifyTrigger,
   type SettingsPatch,
@@ -672,6 +672,12 @@ export interface AppDeps {
    */
   readCommands?: (cwd: string) => Promise<AgentCommand[]>;
   /**
+   * The account's usage limits, from the `claude` CLI on this machine.
+   * Omitted in `--demo` (a screenshot must not carry the operator's real
+   * numbers) and where no `claude` is found; the route then answers null.
+   */
+  readUsage?: () => Promise<UsageReport>;
+  /**
    * Writes one attached image and returns where it landed.
    *
    * Injected so the route is exercisable with no filesystem, and OMITTED in
@@ -1102,6 +1108,21 @@ export function createApp(deps: AppDeps) {
    * would surface as a red error for a feature they never asked for. The
    * reasons are logged rather than swallowed.
    */
+  /**
+   * The account's usage limits for the strip over the agent list. A GET with
+   * no query: nothing is sent. A failure answers 200 with `usage: null` and
+   * the reason, so the strip goes away and says nothing wrong; the reader
+   * logs it.
+   */
+  app.get("/api/usage", async (c) => {
+    if (!deps.readUsage) return c.json({ ok: true, usage: null, detail: "not available here" });
+    try {
+      return c.json({ ok: true, usage: await deps.readUsage(), detail: null });
+    } catch (err) {
+      return c.json({ ok: true, usage: null, detail: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   app.post("/api/agents/:id/commands", async (c) => {
     const agent = deps.store.snapshot().find((a) => a.agentId === c.req.param("id"));
     if (!agent) return c.json({ ok: false, detail: "unknown agent" }, 404);
