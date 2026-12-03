@@ -16,7 +16,8 @@ import { StateWord } from "@web/components/ui/StateWord";
 import { StatusDot } from "@web/components/AgentRow";
 import { Button } from "@web/components/shadcn/button";
 import { RowActions } from "@web/components/RowActions";
-import { PaneTerminal, type EarlierContext, type PaneTerminalHandle } from "@web/components/PaneTerminal";
+import { HISTORY_PAGE, PaneTerminal, type EarlierContext, type PaneTerminalHandle } from "@web/components/PaneTerminal";
+import { scrollbackAbove } from "@web/history";
 import { hasProse, trimSeen } from "@web/journal-overlap";
 import { NotesField } from "@web/components/NotesField";
 import { ChevronDownIcon, ChevronUpIcon, CloseIcon, CursorIcon } from "@web/components/ui/icons";
@@ -708,10 +709,32 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
    * so "Show earlier" has what the terminal printed before the pane opened.
    * Terminal herdr's panes read theirs through `readPane` already.
    */
-  const seedHistory = useCallback(async (): Promise<string[]> => {
+  const readScrollback = useCallback(async (): Promise<string[]> => {
     const res = await fetchOutput(agent.agentId, undefined, true);
     return "lines" in res ? res.lines : [];
   }, [agent.agentId]);
+
+  /**
+   * That scrollback, read when "Show earlier" is TAPPED and shown in place of
+   * the reconstructed history, page by page from the bottom.
+   *
+   * It used to be seeded once when the pane opened, and only into a pane with
+   * no history yet. Any pane that already held reconstructed lines (a previous
+   * visit, a previous session in the same terminal) never got it, and showed
+   * the reconstruction instead: Claude Code repaints its whole screen, so the
+   * scroll matching that reconstruction rests on repeated lines, dropped whole
+   * passages and spliced one session into another. Reported from a phone as
+   * "loses a lot and doesn't read continuously". Read at the tap, it is the
+   * terminal's own history as of that moment, whatever the cache held.
+   *
+   * `unavailable`: the core could not scroll the app (working or blocked, the
+   * read is the screen alone), so the pane falls back to its reconstruction.
+   */
+  const [scrollback, setScrollback] = useState<{ lines: string[]; shown: number } | null>(null);
+  const [scrollbackUnavailable, setScrollbackUnavailable] = useState(false);
+  const [scrollbackBusy, setScrollbackBusy] = useState(false);
+  const scrollbackBusyRef = useRef(false);
+  const useScrollback = agent.origin === "core" && !useJournal && !scrollbackUnavailable;
 
   /**
    * Whether the cursor is on this option, judged by `prompt.selected` and NOT
@@ -746,6 +769,7 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
    * reconstructed lines exist behind it.
    */
   const earlier = (ctx: EarlierContext) => {
+    if (useScrollback) return scrollbackEarlier(ctx);
     if (!useJournal) return undefined;
     if (journal.done) return null;
     return (
@@ -859,6 +883,59 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
     );
   };
 
+  /** "Show earlier" for an app agent with no journal: see `scrollback`. */
+  const scrollbackEarlier = (ctx: EarlierContext) => {
+    const held = scrollback;
+    if (held && held.shown >= held.lines.length) return null;
+    const left = held ? held.lines.length - held.shown : 0;
+    return (
+      <button
+        type="button"
+        className="term-earlier"
+        disabled={scrollbackBusy}
+        onClick={() => {
+          if (held) {
+            const restore = ctx.pinScroll();
+            setScrollback({ ...held, shown: Math.min(held.lines.length, held.shown + HISTORY_PAGE) });
+            restore();
+            return;
+          }
+          if (scrollbackBusyRef.current) return;
+          scrollbackBusyRef.current = true;
+          setScrollbackBusy(true);
+          void readScrollback()
+            .then((all) => {
+              // Everything above the screen shown NOW, found by matching it.
+              // Null when the screen moved during the read, or nothing above
+              // it: the app could not be scrolled. Either way the
+              // reconstruction is all there is, and this tap reveals it.
+              const above = scrollbackAbove(all, ctx.screen);
+              if (!above || above.length === 0) {
+                setScrollbackUnavailable(true);
+                ctx.revealMore();
+                return;
+              }
+              const restore = ctx.pinScroll();
+              setScrollback({ lines: above, shown: Math.min(above.length, HISTORY_PAGE) });
+              // What had settled before the read is inside it.
+              ctx.markLive();
+              restore();
+            })
+            .catch((err) => {
+              setFeedback({ ok: false, detail: err instanceof Error ? err.message : String(err) });
+            })
+            .finally(() => {
+              scrollbackBusyRef.current = false;
+              setScrollbackBusy(false);
+            });
+        }}
+      >
+        Show earlier
+        {held && ` · ${left} ${left === 1 ? "line" : "lines"}`}
+      </button>
+    );
+  };
+
   /**
    * Is there a panel on screen that already answers this question?
    *
@@ -910,14 +987,13 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
       onOpenPath={(path) => void openPath(path)}
       paneId={agent.agentId}
       streamId={agent.agentId}
-      seedHistory={agent.origin === "core" && !useJournal ? seedHistory : undefined}
       onScreen={onScreen}
       title={agent.name}
       onBack={onBack}
       backLabel={backLabel}
       load={load}
       paused={busy}
-      revealed={useJournal ? journal.lines : undefined}
+      revealed={useJournal ? journal.lines : useScrollback && scrollback ? scrollback.lines.slice(scrollback.lines.length - scrollback.shown) : undefined}
       earlier={earlier}
       /* The `⋯`, at the header's trailing edge. Rename only — `RowActions`
          takes `close` optionally now, and this screen cannot offer one: a

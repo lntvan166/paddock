@@ -9,7 +9,7 @@ import { parseAnsi, type AnsiSpan } from "@web/ansi";
 import { splitPaths, type PathSpan } from "@web/paths";
 import { groupLines } from "@web/lines";
 import { useKeyboardInset } from "@web/keyboard-inset";
-import { mergeSnapshot, scrollbackAbove } from "@web/history";
+import { mergeSnapshot } from "@web/history";
 import { historyFor, rememberHistory, rememberScreen, screenFor } from "@web/pane-cache";
 import { applyPatch, digestOf } from "@shared/screen";
 import { RATE_MS, readPrefs, type KeypadPref, type RatePref } from "@web/prefs";
@@ -299,6 +299,15 @@ export interface EarlierContext {
   gaps: number;
   /** Reveal another page of RECONSTRUCTED scrollback, pinning the scroll. */
   revealMore: () => void;
+  /** The live viewport alone, as currently rendered. */
+  screen: string[];
+  /**
+   * Start "lines settled since the pane opened" from NOW. For an owner that
+   * has just revealed a read of everything above the screen: what had settled
+   * before that read is in it, so keeping those lines below it would show
+   * them twice.
+   */
+  markLive: () => void;
   /**
    * Pin the scroll position across content about to be PREPENDED.
    *
@@ -338,9 +347,6 @@ export interface PaneTerminalProps {
    * polls exactly as before.
    */
   streamId?: string;
-  /** The terminal's whole scrollback (history, then screen), for an agent
-   *  whose history is the terminal's own rather than a journal. */
-  seedHistory?: () => Promise<string[]>;
   /** Told every screen the pane shows, whatever brought it (poll, push or an
    *  action's reply). For an owner that reads something off the screen. */
   onScreen?: (lines: string[]) => void;
@@ -424,7 +430,6 @@ export function PaneTerminal({
   sendText: onSendText, sendKey: onSendKey,
   onOpenPath,
   streamId,
-  seedHistory,
   onScreen,
   ref,
 }: PaneTerminalProps) {
@@ -511,36 +516,6 @@ export function PaneTerminal({
    */
   const [liveFrom, setLiveFrom] = useState(() => historyFor(paneId)?.settled.length ?? 0);
 
-  /**
-   * The terminal's REAL scrollback, read once when the pane opens with no
-   * history yet, and laid in as what was before it. Without it an app
-   * agent's "Show earlier" had only the lines paddock happened to see scroll
-   * off while the pane was open: gaps, and nothing from before it opened.
-   * Seeded BELOW `liveFrom`'s mark (which moves to its end), so it waits for
-   * "Show earlier" like any older history instead of filling the page.
-   */
-  // Only once a screen is shown: the boundary is found by matching it.
-  const hasScreen = output.length > 0;
-  const seeded = useRef(false);
-  useEffect(() => {
-    if (!seedHistory || !hasScreen || seeded.current || (historyFor(paneId)?.settled.length ?? 0) > 0) return;
-    seeded.current = true;
-    let live = true;
-    void seedHistory().then((all) => {
-      // Not if lines settled meanwhile: seeding under them would leave a seam.
-      if (!live || (historyFor(paneId)?.settled.length ?? 0) > 0) return;
-      const screen = screenFor(paneId)?.lines;
-      if (!screen) return;
-      const above = scrollbackAbove(all, screen);
-      if (!above || above.length === 0) return;
-      rememberHistory(paneId, { settled: above, gaps: 0 });
-      setLiveFrom(above.length);
-    }, (err: unknown) => {
-      // The pane still works on its own history; said, not swallowed.
-      console.info(`paddock: scrollback for ${paneId} not loaded (${err instanceof Error ? err.message : String(err)})`);
-    });
-    return () => { live = false; };
-  }, [paneId, seedHistory, hasScreen]);
   const paneRef = useRef<HTMLDivElement>(null);
 
   /**
@@ -1148,7 +1123,10 @@ export function PaneTerminal({
   // `undefined` means the slot declined to decide; `null` means it decided
   // there is nothing to offer. Only the first falls through to the built-in.
   const slot = earlier
-    ? earlier({ remaining, gaps: history.gaps, revealMore, pinScroll, onScreen: [...sinceOpen, ...output] })
+    ? earlier({
+      remaining, gaps: history.gaps, revealMore, pinScroll, onScreen: [...sinceOpen, ...output], screen: output,
+      markLive: () => setLiveFrom(historyFor(paneId)?.settled.length ?? 0),
+    })
     : undefined;
   const earlierNode = slot !== undefined ? slot : (remaining > 0 && (
     <button type="button" className="term-earlier" onClick={revealMore}>
