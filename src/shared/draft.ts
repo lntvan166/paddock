@@ -153,3 +153,26 @@ export function claudeBoxText(screen: string[]): string | null {
 export function countImageChips(boxText: string): number {
   return (boxText.match(/\[Image #\d+\]/g) ?? []).length;
 }
+
+/**
+ * Whether Claude Code is showing its login code field: `/login`'s "Paste code
+ * here if prompted" and the bordered box under it, at the bottom of the
+ * screen. It REPLACES the input box, so `claudeInputVisible` says covered,
+ * yet it is a text field: measured (2026-12-03, a throwaway Claude Code with
+ * its own config dir), a bracketed paste of a code starting with `c` landed
+ * in it rather than firing the screen's "c to copy", and Enter submitted it.
+ * Without this, an operator away from the desk had no way to finish a login.
+ */
+export function claudeLoginCodeField(screen: string[]): boolean {
+  const lines = screen.map((l) => plain(l).trim());
+  let at = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i] === "Paste code here if prompted") { at = i; break; }
+  }
+  if (at === -1 || !/^╭─+╮$/.test(lines[at + 1] ?? "")) return false;
+  let i = at + 2;
+  while (i < lines.length && /^│.*│$/.test(lines[i]!)) i++;
+  if (i === at + 2 || !/^╰─+╯$/.test(lines[i] ?? "")) return false;
+  // Nothing under it but blank lines and its own "Esc to …" hint.
+  return lines.slice(i + 1).every((l) => l === "" || /^Esc to /.test(l));
+}

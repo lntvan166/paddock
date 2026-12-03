@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Unsupported } from "@server/action-errors";
 import {
-  createCoreActions, DRAFT_BUSY, DRAFT_CHANGED, DRAFT_NOT_CLAUDE, DRAFT_NOT_CLEARED, IMAGE_NOT_ATTACHED, INPUT_COVERED, SEND_TIMEOUT_MS,
+  createCoreActions, DRAFT_BUSY, DRAFT_CHANGED, DRAFT_NOT_CLAUDE, DRAFT_NOT_CLEARED, IMAGE_NOT_ATTACHED, INPUT_COVERED, LOGIN_TEXT_ONLY, SEND_TIMEOUT_MS,
 } from "@server/herdr-core/actions";
 import type { AppSocket } from "@server/herdr-core/app-socket";
 import type { LiveScreens } from "@server/herdr-core/live-screen";
@@ -106,6 +106,26 @@ test("a reply is refused while something covers Claude Code's input, and sent wh
   const codex = sender({ app: "codex", screen: BTW });
   await codex.a.sendReply("hc.t7", "xin chào");
   expect(codex.sent).toEqual(["xin chào"]);
+});
+
+const LOGIN = [
+  " Paste code here if prompted",
+  " ╭" + "─".repeat(30) + "╮",
+  " │" + " ".repeat(30) + "│",
+  " ╰" + "─".repeat(30) + "╯",
+  "",
+  " Esc to cancel",
+];
+
+test("a reply reaches /login's code field, which covers the box but takes text", async () => {
+  const login = sender({ screen: LOGIN });
+  await login.a.sendReply("hc.t7", "invented-code#invented-state");
+  expect(login.sent).toEqual(["invented-code#invented-state"]);
+
+  const withImage = sender({ screen: LOGIN });
+  await expect(withImage.a.sendReply("hc.t7", "x", [{ token: "[image 1]", path: "/path/to/a.png" }] as never))
+    .rejects.toThrow(new Unsupported(LOGIN_TEXT_ONLY));
+  expect(withImage.sent).toEqual([]);
 });
 
 test("a reply goes out on a connection of its own, with the long send timeout", async () => {

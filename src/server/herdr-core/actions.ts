@@ -33,7 +33,7 @@ import { OPEN_HERDR_TO_RENAME, type AppSocket } from "./app-socket";
 import type { CoreClient } from "./socket";
 import { LiveScreens } from "./live-screen";
 import { inScope, toHarness } from "./adapter";
-import { claudeBoxText, claudeInputVisible, countImageChips, readClaudeDraft, sameDraft } from "@shared/draft";
+import { claudeBoxText, claudeInputVisible, claudeLoginCodeField, countImageChips, readClaudeDraft, sameDraft } from "@shared/draft";
 import { inlinePaths, replyParts } from "@shared/image-tokens";
 
 /** The slice of `CoreClient` these actions use, so a test can fake it. */
@@ -78,6 +78,9 @@ const ONE_DIGIT = /^[1-9]$/;
 /** A send refused because something covers Claude Code's input. */
 export const INPUT_COVERED =
   "Claude Code is showing something over its input (a /btw answer or a menu), which would take the text as its own keys; nothing was sent. Close it with Esc first.";
+
+/** An image sent while Claude Code's login code field is up. */
+export const LOGIN_TEXT_ONLY = "Claude Code is asking for its login code, which takes text only; nothing was sent";
 
 export const DRAFT_NOT_CLAUDE = "only Claude Code's input box can be read; the reply was not sent";
 export const DRAFT_BUSY = "the agent is not idle, so its input box was left alone; the reply was not sent";
@@ -474,7 +477,14 @@ export function createCoreActions(
       const claude = toHarness(t.status?.app) === "claude";
       if (claude) {
         const coloured = await styled(target, false);
-        if (coloured && !claudeInputVisible(coloured)) throw new Unsupported(INPUT_COVERED);
+        if (coloured && !claudeInputVisible(coloured)) {
+          // `/login`'s code field covers the box too, but it is a text field:
+          // the reply is the code, pasted and submitted as it is.
+          if (!claudeLoginCodeField(coloured)) throw new Unsupported(INPUT_COVERED);
+          if (images.length > 0) throw new Unsupported(LOGIN_TEXT_ONLY);
+          await send(target, text);
+          return;
+        }
       }
       const c = client();
       if (images.length === 0 || !claude || !c.typeText) {

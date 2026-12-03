@@ -543,6 +543,7 @@ a time; `tests/core-draft-live.test.ts` executes every row against a probe:
 | `Esc Esc` in ONE `terminal.keys` call | Clears the whole box, multi-line, cursor anywhere |
 | `Esc Esc` on an EMPTY box | Opens **Rewind** ("Esc to cancel") |
 | A `/btw` answer open | REPLACES the box; its footer takes letters as keys (`c` copy, `f` fork, `x` clear history, `Esc` close). A reply sent into it vanished, Enter included, while the send reported success |
+| `/login`'s "Paste code here if prompted" | Also REPLACES the box, but it is a text field: a bracketed paste of a code starting with `c` landed in it (the screen's "c to copy" did not fire) and Enter submitted it. Refusing it as covered left no way to finish a login from the phone; `claudeLoginCodeField` lets the reply through, text only |
 
 The traps, each of which a hand-written fixture hid:
 

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { claudeInputVisible, readClaudeDraft, sameDraft } from "@shared/draft";
+import { claudeInputVisible, claudeLoginCodeField, readClaudeDraft, sameDraft } from "@shared/draft";
 
 /*
  * Claude Code's input box, read off the ANSI screen. Every fixture line below
@@ -83,4 +83,34 @@ test("the input box is visible on an ordinary screen, and not while a /btw answe
   expect(claudeInputVisible(box(M + "a draft"))).toBe(true);
   expect(claudeInputVisible(BTW)).toBe(false);
   expect(readClaudeDraft(BTW)).toEqual({ kind: "unknown" });
+});
+
+// `/login`'s code field, as captured from a throwaway Claude Code (the URL's
+// token is invented). It replaces the input box, yet it takes a pasted code.
+const LOGIN = [
+  "       █████████      *",
+  "",
+  " Browser didn't open? Use the URL below to sign in (c to copy)",
+  "",
+  "https://claude.ai/oauth/authorize?z-invented-token",
+  "",
+  " Paste code here if prompted",
+  " ╭" + "─".repeat(60) + "╮",
+  " │" + " ".repeat(60) + "│",
+  " ╰" + "─".repeat(60) + "╯",
+  "",
+  " Esc to go back",
+];
+
+test("the login code field is recognised; the /btw overlay and the ordinary box are not it", () => {
+  expect(claudeInputVisible(LOGIN)).toBe(false);
+  expect(claudeLoginCodeField(LOGIN)).toBe(true);
+  // The hint varies ("Esc to cancel" was seen on another machine).
+  expect(claudeLoginCodeField([...LOGIN.slice(0, -1), " Esc to cancel"])).toBe(true);
+  expect(claudeLoginCodeField(BTW)).toBe(false);
+  expect(claudeLoginCodeField(box(SUGGESTION))).toBe(false);
+  // Something drawn under the field (a menu, an error) is not the field.
+  expect(claudeLoginCodeField([...LOGIN, " ❯ 1. Retry"])).toBe(false);
+  // The prompt without its box is not the field either.
+  expect(claudeLoginCodeField(LOGIN.filter((l) => !/[╭│╰]/.test(l)))).toBe(false);
 });
