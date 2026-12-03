@@ -164,15 +164,22 @@ export function countImageChips(boxText: string): number {
  * Without this, an operator away from the desk had no way to finish a login.
  */
 export function claudeLoginCodeField(screen: string[]): boolean {
+  return claudeLoginCodeText(screen) !== null;
+}
+
+/** What the login code field holds (empty string when nothing), or null when
+ *  the field is not on screen. */
+export function claudeLoginCodeText(screen: string[]): string | null {
   const lines = screen.map((l) => plain(l).trim());
   let at = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
     if (lines[i] === "Paste code here if prompted") { at = i; break; }
   }
-  if (at === -1 || !/^╭─+╮$/.test(lines[at + 1] ?? "")) return false;
+  if (at === -1 || !/^╭─+╮$/.test(lines[at + 1] ?? "")) return null;
   let i = at + 2;
   while (i < lines.length && /^│.*│$/.test(lines[i]!)) i++;
-  if (i === at + 2 || !/^╰─+╯$/.test(lines[i] ?? "")) return false;
+  if (i === at + 2 || !/^╰─+╯$/.test(lines[i] ?? "")) return null;
   // Nothing under it but blank lines and its own "Esc to …" hint.
-  return lines.slice(i + 1).every((l) => l === "" || /^Esc to /.test(l));
+  if (!lines.slice(i + 1).every((l) => l === "" || /^Esc to /.test(l))) return null;
+  return lines.slice(at + 2, i).map((l) => l.slice(1, -1).trim()).join("").trim();
 }

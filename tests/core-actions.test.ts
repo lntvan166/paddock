@@ -409,13 +409,32 @@ test("typing into an app shell sends an uppercase letter as shift plus the lette
   ]);
 });
 
-test("a character with no measured key is refused and nothing is typed", async () => {
-  for (const text of ["ls | wc", "a+b", "echo ~", "x_y", "a:b", "ls\n", "café"]) {
-    const { a, calls } = actions(() => ({ turn: 0 }));
+test("a character with no measured key is refused when the core cannot type, and a control character always", async () => {
+  for (const text of ["ls | wc", "a+b", "echo ~", "x_y", "a:b", "café"]) {
+    const core = fakeCore(() => ({ turn: 0 }));
+    const { typeText: _, ...noTyping } = core.client;
+    const a = createCoreActions(() => noTyping as never, fakeApp(false).app, { sleep: async () => {} });
     const err = await a.sendPaneText("hc.t9", text).catch((e) => e);
     expect(err).toBeInstanceOf(Unsupported);
     expect(err.message).toContain("can't be typed into an app terminal");
-    expect(calls).toEqual([]);
+    expect(core.calls).toEqual([]);
+  }
+  const { a, calls } = actions(() => ({ turn: 0 }));
+  const err = await a.sendPaneText("hc.t9", "ls\n").catch((e) => e);
+  expect(err).toBeInstanceOf(Unsupported);
+  expect(calls).toEqual([]);
+});
+
+test("where the core can type, a line with no-key characters is TYPED, never with Enter", async () => {
+  const { a, calls } = actions((m) => (m === "terminal.get" ? terminal({ address: "t9", status: null, cols: 80, rows: 24 }) : {}));
+  const line = 'hc send --force t7 "làm thông báo có tầng ưu tiên đi" | tee ~/x:y';
+  await a.sendPaneText("hc.t9", line);
+  expect(calls.filter((c) => c.method !== "terminal.get")).toEqual([{ method: "typeText", params: { terminal: "t9", text: line, cols: 80, rows: 24 } }]);
+  // A control character is still refused: a newline typed raw would run it.
+  for (const bad of ["ls\né", "a\tbé", "x\u001b[Aé"]) {
+    const r = actions(() => terminal({ address: "t9" }));
+    await expect(r.a.sendPaneText("hc.t9", bad)).rejects.toBeInstanceOf(Unsupported);
+    expect(r.calls).toEqual([]);
   }
 });
 

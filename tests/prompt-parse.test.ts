@@ -445,3 +445,24 @@ test("a question dialog is committed by moving the cursor, not by a digit", () =
 test("a permission prompt is still committed by its digit", () => {
   expect(parsePrompt(REAL_SHAPE).commit).toBe("digit");
 });
+
+// An expired login, as seen on a blocked Claude Code: no dialog, just the
+// input box with its dim suggestion. Its `❯` is the box, not a menu cursor.
+test("Claude Code's input box is not a selection, even on a blocked agent", () => {
+  const rule = "─".repeat(60);
+  const screen = [
+    "● Login reached its time limit · Please run /login",
+    rule,
+    "❯ Once fixed, resend your message",
+    rule,
+    "  ⏵⏵ auto mode on",
+  ].join("\n");
+  const parsed = parsePrompt(screen);
+  expect(parsed.selected).toBeNull();
+  expect(parsed.options).toBeNull();
+  // An empty box: the earlier prompt echoed above it is not a selection.
+  const empty = ["❯ làm thông báo có tầng ưu tiên đi", "● Login reached its time limit", rule, "❯\u00a0", rule].join("\n");
+  expect(parsePrompt(empty).selected).toBeNull();
+  // A real menu cursor is still read.
+  expect(parsePrompt(["Do you want to proceed?", "❯ 1. Yes", "  2. No"].join("\n")).selected).toBe("1. Yes");
+});

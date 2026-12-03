@@ -1036,7 +1036,10 @@ export function PaneTerminal({
    * ("use /api/agents/:id/text") was written for a developer calling the API.
    */
   const shellFailure = (err: unknown): string => {
-    if (err instanceof RequestFailed && err.status === 409) {
+    // The 409 for "has an agent" only, by its detail: the write routes answer
+    // 409 for every refusal, and a command with a character the pane could
+    // not type was shown as "this pane is now an agent", on a plain zsh.
+    if (err instanceof RequestFailed && err.status === 409 && /has an agent/.test(err.message)) {
       setStalled(true);
       return "this pane is now an agent";
     }

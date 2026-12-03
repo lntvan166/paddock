@@ -389,3 +389,25 @@ test("a 409 on the WRITE path is a promotion, not an internal route name (§16.3
   // shell, and says so.
   expect(el.querySelector(".term-stalled")?.textContent).toBe("not updating");
 });
+
+test("a 409 that is NOT about an agent says what it is, not 'now an agent'", async () => {
+  // The route answers 409 for every refusal. A command the pane could not
+  // type was reported as "this pane is now an agent", on a plain zsh.
+  const el = await render(
+    <PaneTerminal
+      paneId="hc.t12" title="zsh" onBack={() => {}} load={load}
+      sendText={async () => {
+        throw new RequestFailed(409, "\"\\n\" can't be typed into an app terminal from paddock yet; nothing was typed");
+      }}
+    />,
+  );
+  await settle();
+
+  const input = el.querySelector<HTMLInputElement>("#term-reply-input");
+  await typeInto(input!, "echo hi");
+  await click(el.querySelector('.term-reply button[type="submit"]'));
+
+  expect(el.textContent).not.toContain("this pane is now an agent");
+  expect(el.textContent).toContain("can't be typed into an app terminal");
+  expect(el.querySelector(".term-stalled")).toBeNull();
+});

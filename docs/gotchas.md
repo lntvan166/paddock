@@ -544,6 +544,8 @@ a time; `tests/core-draft-live.test.ts` executes every row against a probe:
 | `Esc Esc` on an EMPTY box | Opens **Rewind** ("Esc to cancel") |
 | A `/btw` answer open | REPLACES the box; its footer takes letters as keys (`c` copy, `f` fork, `x` clear history, `Esc` close). A reply sent into it vanished, Enter included, while the send reported success |
 | `/login`'s "Paste code here if prompted" | Also REPLACES the box, but it is a text field: a bracketed paste of a code starting with `c` landed in it (the screen's "c to copy" did not fire) and Enter submitted it. Refusing it as covered left no way to finish a login from the phone; `claudeLoginCodeField` lets the reply through, text only |
+| A shell command with `"`, `\|`, `~`, `:` or Vietnamese, typed into an app pane | None of these has a measured key, so `shellKeys` refused the line, and the UI read the route's 409 as "this pane is now an agent" on a plain zsh. Such a line is now TYPED through `typeText` (never Enter; control characters still refused), and only a 409 whose detail says "has an agent" is shown as one |
+| Expired login ("Login reached its time limit · Please run /login") | The core reports `blocked`, kind `auth`, while the ordinary box is on screen. `terminal.send` refuses a blocked terminal unless forced, and force is banned here, so `sendReply` TYPES the text and presses Enter as a key, only for kind `auth`, only into an empty box or the login code field, and only once the text shows |
 
 The traps, each of which a hand-written fixture hid:
 

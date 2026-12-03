@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { Unsupported } from "@server/action-errors";
 import {
-  createCoreActions, DRAFT_BUSY, DRAFT_CHANGED, DRAFT_NOT_CLAUDE, DRAFT_NOT_CLEARED, IMAGE_NOT_ATTACHED, INPUT_COVERED, LOGIN_TEXT_ONLY, SEND_TIMEOUT_MS,
+  createCoreActions, DRAFT_BUSY, DRAFT_CHANGED, DRAFT_NOT_CLAUDE, DRAFT_NOT_CLEARED, IMAGE_NOT_ATTACHED, INPUT_COVERED, LOGIN_TEXT_ONLY,
+  ANSWER_THE_OPTIONS, BLOCKED_BOX_NOT_EMPTY, BLOCKED_TEXT_ONLY, TYPED_NOT_SEEN, SEND_TIMEOUT_MS,
 } from "@server/herdr-core/actions";
 import type { AppSocket } from "@server/herdr-core/app-socket";
 import type { LiveScreens } from "@server/herdr-core/live-screen";
@@ -221,4 +222,70 @@ test("an image that never becomes a chip stops the reply short of Enter, and say
   const a = createCoreActions(() => client as never, app, { sleep: async () => {}, screens: fake as unknown as LiveScreens });
   await expect(a.sendReply("hc.t7", "xem [Image #1] nhé", ["/there/a.png"])).rejects.toThrow(IMAGE_NOT_ATTACHED);
   expect(sent).toEqual([]);
+});
+
+// A blocked Claude Code with NO dialog drawn: an expired login. The core's
+// `terminal.send` refuses a blocked terminal unless forced, so the reply is
+// typed and Enter pressed as a key, once the text shows.
+function blockedRig(o: { kind?: string; screens: string[][] }) {
+  const calls: string[] = [];
+  const screens = [...o.screens];
+  let typed = false;
+  const client = {
+    async request<T>(method: string, params: any = {}): Promise<T> {
+      if (method === "terminal.get") {
+        return { address: "t7", cols: 80, rows: 24, labels: {}, status: { state: "blocked", kind: o.kind, app: "claude-code" } } as T;
+      }
+      if (method === "terminal.keys") { calls.push(`keys:${params.keys.join(",")}`); return {} as T; }
+      if (method === "terminal.send") { calls.push(`send:${params.text}`); return {} as T; }
+      throw new Error(`unexpected ${method}`);
+    },
+    async typeText(_t: string, text: string) { calls.push(`type:${text}`); typed = true; },
+    async observe() { return () => {}; },
+  };
+  // Before typing, the first screen; after, the rest in turn (the last stays).
+  const fake = { read: async () => (typed && screens.length > 1 ? screens.splice(0, 1) && screens[0]! : screens[0]!), closeAll() {} };
+  const app: AppSocket = { async available() { return false; }, async renameSpace() {}, async renameTab() {} };
+  return { a: createCoreActions(() => client as never, app, { sleep: async () => {}, screens: fake as unknown as LiveScreens }), calls };
+}
+
+const EXPIRED = boxed('❯\u00a0\u001b[2mOnce fixed, resend your message\u001b[0m');
+const TYPED = boxed("❯\u00a0/login");
+
+test("an expired login (blocked, box on screen) takes a typed reply, Enter pressed once it shows", async () => {
+  const r = blockedRig({ kind: "auth", screens: [EXPIRED, TYPED] });
+  await r.a.sendReply("hc.t7", "/login");
+  expect(r.calls).toEqual(["type:\x1b[200~/login\x1b[201~", "keys:enter"]);
+});
+
+test("a blocked agent is never sent force, and Enter waits for the text", async () => {
+  const r = blockedRig({ kind: "auth", screens: [EXPIRED] });
+  await expect(r.a.sendReply("hc.t7", "/login")).rejects.toThrow(TYPED_NOT_SEEN);
+  expect(r.calls).toEqual(["type:\x1b[200~/login\x1b[201~"]);
+});
+
+test("a blocked permission prompt, question or unnamed block still refuses text, whatever the screen", async () => {
+  for (const kind of ["permission", "question", undefined]) {
+    const r = blockedRig({ kind, screens: [EXPIRED] });
+    await expect(r.a.sendReply("hc.t7", "/login")).rejects.toThrow(new Unsupported(ANSWER_THE_OPTIONS));
+    expect(r.calls).toEqual([]);
+  }
+});
+
+test("a blocked agent with a draft in its box, an overlay, or images is not typed into", async () => {
+  const draft = blockedRig({ kind: "auth", screens: [DRAFT] });
+  await expect(draft.a.sendReply("hc.t7", "/login")).rejects.toThrow(new Unsupported(BLOCKED_BOX_NOT_EMPTY));
+  const covered = blockedRig({ kind: "auth", screens: [BTW] });
+  await expect(covered.a.sendReply("hc.t7", "/login")).rejects.toThrow(new Unsupported(INPUT_COVERED));
+  const image = blockedRig({ kind: "auth", screens: [EXPIRED] });
+  await expect(image.a.sendReply("hc.t7", "x", [{ token: "[image 1]", path: "/path/to/a.png" }] as never))
+    .rejects.toThrow(new Unsupported(BLOCKED_TEXT_ONLY));
+  expect([...draft.calls, ...covered.calls, ...image.calls]).toEqual([]);
+});
+
+test("a blocked agent's login code field takes the code, Enter once the field holds it", async () => {
+  const filled = LOGIN.map((l) => (l.startsWith(" │") ? " │ invented-code" + " ".repeat(15) + "│" : l));
+  const r = blockedRig({ kind: "auth", screens: [LOGIN, filled] });
+  await r.a.sendReply("hc.t7", "invented-code");
+  expect(r.calls).toEqual(["type:\x1b[200~invented-code\x1b[201~", "keys:enter"]);
 });

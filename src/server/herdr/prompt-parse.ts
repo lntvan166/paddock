@@ -142,6 +142,9 @@ const CURSOR_RE = /^\s*❯\s*(\S.*?)\s*$/;
  * `parsePrompt` has the run boundaries needed to tell, which is exactly why the
  * scoping lives there and not here.
  */
+/** The rule Claude Code draws above its input box. */
+const INPUT_RULE = /^─{3,}/;
+
 export function selectedLine(text: string): string | null {
   let selected: string | null = null;
   for (const line of text.split("\n")) {
@@ -233,6 +236,7 @@ export function parsePrompt(raw: string): ParsedPrompt {
   const stripped = raw.split("\n").map((l) => stripAnsi(l));
   const panelAt = panelColumn(stripped);
 
+  let previous = "";
   for (const line of stripped.map((l) => cutPanel(l, panelAt))) {
     // Stripped HERE rather than left to the callers, because both now come
     // through this function: `/prompt` reads a detection snapshot with
@@ -241,8 +245,17 @@ export function parsePrompt(raw: string): ParsedPrompt {
     // so the preview vanished on the first arrow-down — the same class of
     // failure the ANSI note above records, one call site over.
 
+    // Claude Code's own input box is a `❯` line directly under a rule: not a
+    // menu cursor. Read as one, an expired login (blocked, box on screen)
+    // showed "Enter selects: Once fixed, resend your message", the box's
+    // dim suggestion, as if Enter would choose it.
+    // An EMPTY box (`❯` alone) counts too: below it, every earlier `❯` is a
+    // prompt echoed in the transcript, which once showed as "Enter selects".
+    const underRule = INPUT_RULE.test(previous.trim());
     const cur = CURSOR_RE.exec(line);
-    if (cur) selected = cur[1]!;
+    if (underRule && /^\s*❯/.test(line)) selected = null;
+    else if (cur) selected = cur[1]!;
+    previous = line;
 
     const opt = OPTION_RE.exec(line);
     if (opt) {

@@ -33,7 +33,7 @@ import { OPEN_HERDR_TO_RENAME, type AppSocket } from "./app-socket";
 import type { CoreClient } from "./socket";
 import { LiveScreens } from "./live-screen";
 import { inScope, toHarness } from "./adapter";
-import { claudeBoxText, claudeInputVisible, claudeLoginCodeField, countImageChips, readClaudeDraft, sameDraft } from "@shared/draft";
+import { claudeBoxText, claudeInputVisible, claudeLoginCodeField, claudeLoginCodeText, countImageChips, readClaudeDraft, sameDraft } from "@shared/draft";
 import { inlinePaths, replyParts } from "@shared/image-tokens";
 
 /** The slice of `CoreClient` these actions use, so a test can fake it. */
@@ -82,6 +82,13 @@ export const INPUT_COVERED =
 /** An image sent while Claude Code's login code field is up. */
 export const LOGIN_TEXT_ONLY = "Claude Code is asking for its login code, which takes text only; nothing was sent";
 
+/** A blocked agent, with no dialog drawn, is typed into as text only. */
+export const BLOCKED_TEXT_ONLY = "the agent is blocked, so only text can be typed into it; nothing was sent";
+/** A blocked agent's box already holds something; typing would add to it. */
+export const BLOCKED_BOX_NOT_EMPTY = "the agent is blocked and its input box is not empty; nothing was sent";
+/** Typed into a blocked agent, but the text never showed in its box. */
+export const TYPED_NOT_SEEN = "the text did not show in the agent's input, so Enter was not pressed";
+
 export const DRAFT_NOT_CLAUDE = "only Claude Code's input box can be read; the reply was not sent";
 export const DRAFT_BUSY = "the agent is not idle, so its input box was left alone; the reply was not sent";
 export const DRAFT_CHANGED = "the unsent text at the desk changed since it was pulled in; the reply was not sent";
@@ -102,6 +109,9 @@ export const IMAGE_NOT_ATTACHED =
   "an image did not attach in time, so the reply was not submitted; what was typed is still in the agent's input";
 /** Between two text parts: enough for a paste to land in order. */
 const PART_PASTE_MS = 80;
+/** Typing into a blocked agent: how long to look for the text, and how often. */
+const TYPED_SEEN_MS = 3_000;
+const TYPED_POLL_MS = 100;
 
 /** How long `terminal.interrupt` watches for the agent to stop, in seconds. */
 const INTERRUPT_WATCH_S = 5;
@@ -331,6 +341,30 @@ export function createCoreActions(
   }
 
 
+  /**
+   * Type `text` as a paste, then press Enter as a key: for a blocked Claude
+   * Code with no dialog drawn, which `terminal.send` refuses. Enter goes only
+   * once the text shows in the box (or, in the login code field, once the
+   * field holds something), so it can never submit an empty box or overtake
+   * the paste.
+   */
+  async function typeThenEnter(id: string, t: CoreTerminal, text: string, field: boolean): Promise<void> {
+    const c = client();
+    if (!c.typeText) throw new Unsupported(ANSWER_THE_OPTIONS);
+    await c.typeText(rawCoreId(id), `\x1b[200~${text}\x1b[201~`, { cols: t.cols, rows: t.rows });
+    const first = text.split("\n")[0]!.trim().slice(0, 40);
+    for (let waited = 0; waited < TYPED_SEEN_MS; waited += TYPED_POLL_MS) {
+      await sleep(TYPED_POLL_MS);
+      const screen = await styled(id, false);
+      if (!screen) continue;
+      const landed = field
+        ? !!claudeLoginCodeText(screen)
+        : (claudeBoxText(screen) ?? "").includes(first) || /\[Pasted text #\d+/.test(claudeBoxText(screen) ?? "");
+      if (landed) { await press(id, "enter"); return; }
+    }
+    throw new Error(TYPED_NOT_SEEN);
+  }
+
   async function send(id: string, text: string): Promise<void> {
     // No `force`, ever: see the file header.
     //
@@ -468,23 +502,40 @@ export function createCoreActions(
     async sendReply(target, text, images = []) {
       // Refuse typing into a blocked dialog, from the LIVE status, not the store.
       const t = await get(target);
-      if (t.status?.state === "blocked") throw new Unsupported(ANSWER_THE_OPTIONS);
+      const claude = toHarness(t.status?.app) === "claude";
+      const blocked = t.status?.state === "blocked";
+      // Blocked takes text only when the core says it is a login problem
+      // (`kind: "auth"`) on Claude Code: a permission prompt or question
+      // takes its options, a missing kind could be either, and any other
+      // harness's blocked screen was never measured.
+      if (blocked && !(claude && t.status?.kind === "auth")) throw new Unsupported(ANSWER_THE_OPTIONS);
       // Claude Code only, where the box was measured: an overlay (a `/btw`
       // answer, Rewind) REPLACES its input and takes letters as hotkeys, so a
       // paste plus Enter vanished into it while this reported success. When
       // the coloured screen cannot be read, the send goes ahead as it always
-      // did; it is the check that is skipped, not the send.
-      const claude = toHarness(t.status?.app) === "claude";
+      // did; it is the check that is skipped, not the send. Not while
+      // blocked: there the screen is the only thing that says no dialog is up.
       if (claude) {
         const coloured = await styled(target, false);
-        if (coloured && !claudeInputVisible(coloured)) {
-          // `/login`'s code field covers the box too, but it is a text field:
-          // the reply is the code, pasted and submitted as it is.
-          if (!claudeLoginCodeField(coloured)) throw new Unsupported(INPUT_COVERED);
-          if (images.length > 0) throw new Unsupported(LOGIN_TEXT_ONLY);
-          await send(target, text);
+        if (!coloured && blocked) throw new Unsupported(ANSWER_THE_OPTIONS);
+        const field = coloured && !claudeInputVisible(coloured) ? claudeLoginCodeField(coloured) : false;
+        // `/login`'s code field covers the box too, but it is a text field:
+        // the reply is the code, pasted and submitted as it is.
+        if (coloured && !claudeInputVisible(coloured) && !field) throw new Unsupported(INPUT_COVERED);
+        if (field && images.length > 0) throw new Unsupported(LOGIN_TEXT_ONLY);
+        if (blocked) {
+          // Blocked with no dialog drawn: an expired login ("Login reached
+          // its time limit · Please run /login") is `blocked` with the input
+          // box plainly on screen, and the core's `terminal.send` refuses a
+          // blocked terminal unless forced, which this file never does. So
+          // the text is typed and Enter pressed as a key, only into an EMPTY
+          // box (the core's draft wait is not in this path) or the code field.
+          if (images.length > 0) throw new Unsupported(BLOCKED_TEXT_ONLY);
+          if (!field && readClaudeDraft(coloured!).kind !== "empty") throw new Unsupported(BLOCKED_BOX_NOT_EMPTY);
+          await typeThenEnter(target, t, text, field);
           return;
         }
+        if (field) { await send(target, text); return; }
       }
       const c = client();
       if (images.length === 0 || !claude || !c.typeText) {
@@ -618,7 +669,22 @@ export function createCoreActions(
       // character, through the MEASURED table only (probe step 6). Every
       // character is checked before anything is sent: half a command typed
       // and then refused would leave a different command on the line.
-      const keys = shellKeys(text);
+      //
+      // A character with no measured key (`"`, `|`, `~`, Vietnamese) is
+      // TYPED instead, the whole line through the core's typing attach, which
+      // never presses Enter. Measured 2026-12-03 on zsh: `echo "làm thông
+      // báo" | tr a-z A-Z ~ :x` landed verbatim and ran only on Enter. Never
+      // a control character: a newline typed raw would run the line early.
+      let keys: string[];
+      try {
+        keys = shellKeys(text);
+      } catch (err) {
+        const c = client();
+        if (!(err instanceof Unsupported) || !c.typeText || /[\u0000-\u001f\u007f-\u009f]/.test(text)) throw err;
+        const t = await get(paneId);
+        await c.typeText(rawCoreId(paneId), text, { cols: t.cols, rows: t.rows });
+        return;
+      }
       await callAlone("terminal.keys", { terminal: rawCoreId(paneId), keys });
     },
 
