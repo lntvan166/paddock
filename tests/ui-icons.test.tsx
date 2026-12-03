@@ -21,6 +21,8 @@ const NAMES = [
   "ImageIcon",
   // `FlashIcon` with the Quick actions beside the Keys toggle.
   "FlashIcon",
+  // `KeyIcon` with the Secret control beside Keys and Quick.
+  "KeyIcon",
   // The chevrons joined with the fold that hides the composer while an answer
   // panel is on screen. Drawn here rather than taken from lucide because they
   // sit in the same row as `KeyboardIcon` and `FlashIcon`, whose 1.5 stroke

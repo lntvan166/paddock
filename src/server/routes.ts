@@ -16,6 +16,7 @@ import {
   type SettingsStore,
 } from "@server/settings/store";
 import { MAX_TEXT_LEN, MAX_TYPE_CHARS } from "@server/limits";
+import { MAX_SECRET_LEN, SECRET_NAME } from "@server/secrets/env-file";
 import { handleRpc } from "@server/mcp/protocol";
 import { bridgeTools } from "@server/mcp/tools";
 import type { AgentWatch } from "@server/mcp/watch";
@@ -677,6 +678,12 @@ export interface AppDeps {
    * numbers) and where no `claude` is found; the route then answers null.
    */
   readUsage?: () => Promise<UsageReport>;
+  /**
+   * Writes a pasted secret into `<dir>/.env` and resolves with the file's
+   * path (`secrets/env-file.ts`). Omitted in `--demo`: a demo must never
+   * write to the operator's disk.
+   */
+  saveSecret?: (dir: string, name: string, value: string) => Promise<string>;
   /**
    * Writes one attached image and returns where it landed.
    *
@@ -1933,6 +1940,49 @@ export function createApp(deps: AppDeps) {
      * rendered unconditionally against a `blocked`-only route and therefore
      * returned 409 in three states out of four.
      */
+    /**
+     * A secret pasted from the phone, into the agent's project `.env`, and the
+     * agent told its NAME and where it is. Never its value: that would put it
+     * in the transcript, the journal and the model's context, which is what
+     * this route exists to avoid. The value is read from the POST body only,
+     * never logged, and never part of an answer or an error.
+     *
+     * This machine's agents only: `.env` has to be on the agent's own disk.
+     */
+    app.post("/api/agents/:id/secret", async (c) => {
+      const agent = deps.store.snapshot().find((a) => a.agentId === c.req.param("id"));
+      if (!agent) return c.json({ ok: false, detail: "unknown agent" }, 404);
+      if (!deps.saveSecret) return c.json({ ok: false, detail: "secrets cannot be saved here" }, 404);
+      if (isCoreId(agent.agentId) && rawCoreId(agent.agentId).includes("/")) {
+        return c.json({ ok: false, detail: "this agent runs on another machine; open that machine's paddock to save a secret there" }, 409);
+      }
+      if (agent.cwd === "") return c.json({ ok: false, detail: "this agent has no working directory to hold a .env" }, 409);
+      const body = await jsonBody(c);
+      const { name, value } = body as { name?: unknown; value?: unknown };
+      if (typeof name !== "string" || !SECRET_NAME.test(name)) {
+        return c.json({ ok: false, detail: "the name must look like an environment variable: letters, digits and _, not starting with a digit" }, 400);
+      }
+      if (typeof value !== "string" || value === "" || value.length > MAX_SECRET_LEN || /[\r\n\0]/.test(value)) {
+        return c.json({ ok: false, detail: `the value must be one line, up to ${MAX_SECRET_LEN / 1024} KB` }, 400);
+      }
+      const dir = agent.cwd.startsWith("~/") && deps.homeDir ? deps.homeDir + agent.cwd.slice(1) : agent.cwd;
+      let file: string;
+      try {
+        file = await deps.saveSecret(dir, name, value);
+      } catch (err) {
+        // The writer's messages name the secret, never its value.
+        return c.json({ ok: false, detail: err instanceof Error ? err.message : `could not save ${name}` }, 409);
+      }
+      console.info(`secrets: saved ${name} for ${agent.name} in ${file}`);
+      const note = `paddock: the operator saved the secret ${name} in ${file} (git-ignored). Use it from there or the environment; do not print its value.`;
+      try {
+        await actions.sendReply(agent.agentId, note);
+      } catch (err) {
+        return c.json({ ok: true, file, told: false, detail: `but the agent was not told (${detailOf(err)}); tell it yourself` });
+      }
+      return c.json({ ok: true, file, told: true, detail: null });
+    });
+
     app.post("/api/agents/:id/text", async (c) => {
       const agent = deps.store.snapshot().find((a) => a.agentId === c.req.param("id"));
       if (!agent) return c.json({ ok: false, detail: "unknown agent" }, 404);

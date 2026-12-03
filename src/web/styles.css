@@ -1973,13 +1973,13 @@ body {
 /* Both panel toggles in this band share one rule rather than two copies of the
    same values: they open different panels but are the same KIND of control, and
    a second copy is how one of them quietly stops matching the other. */
-.term-keys-toggle, .term-quick-toggle {
+.term-keys-toggle, .term-quick-toggle, .term-secret-toggle {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
   min-height: 2.75rem;
 }
-.term-keys-toggle-glyph, .term-quick-toggle-glyph { width: 15px; height: 15px; flex: none; }
+.term-keys-toggle-glyph, .term-quick-toggle-glyph, .term-secret-toggle-glyph { width: 15px; height: 15px; flex: none; }
 
 /* The armed Ctrl field. Accent-bordered because it is the one thing on screen
    waiting for input, and it sits ABOVE the pad so the native keyboard rising
@@ -2238,6 +2238,49 @@ body {
   min-height: 2.75rem;
   padding: 0 0.9rem;
   font-size: var(--t-md);
+}
+
+/* Paste a secret into the project's .env: two fields and the save, under
+   the pad like the quick replies. 16px fields for the reason the reply field
+   gives (iOS zooms below it). */
+.term-secret {
+  flex: none;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.4rem;
+  padding: 0.4rem var(--gutter) 0.5rem;
+}
+.term-secret-note { margin: 0; font-size: var(--t-xs); color: var(--fg-dim); }
+.term-secret-name, .term-secret-value {
+  min-height: 2.75rem;
+  padding: 0 var(--pad-control);
+  font-size: 16px;
+  border: 1px solid var(--control);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--fg);
+  font-family: inherit;
+}
+.term-secret-name { font-family: var(--mono); }
+.term-secret-save {
+  min-height: 2.75rem;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--accent);
+  color: var(--accent-fg);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.term-secret-save:disabled {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--fg-dim);
+}
+@media (min-width: 40rem) {
+  .term-secret { grid-template-columns: 1fr 2fr auto; align-items: center; }
+  .term-secret-note { grid-column: 1 / -1; }
+  .term-secret-save { padding: 0 var(--pad-control); }
 }
 
 /* Attached images, above the reply row.
@@ -2748,7 +2791,7 @@ body {
 /* A mode indicator, not an icon — the label says which mode is ACTIVE. */
 .term-wrap-toggle,
 .term-keys-toggle,
-.term-quick-toggle {
+.term-quick-toggle, .term-secret-toggle {
   font-size: var(--t-md);
   font-weight: 600;
   letter-spacing: 0.02em;
@@ -2760,9 +2803,10 @@ body {
 /* The data-terminal selection mark on the panel toggles: an OPEN panel's
    toggle carries one accent line under its label, a closed one is dim. Stop
    is not a toggle and never takes it. */
-.term-keys-toggle, .term-quick-toggle, .term-wrap-toggle { position: relative; }
+.term-keys-toggle, .term-quick-toggle, .term-secret-toggle, .term-wrap-toggle { position: relative; }
 .term-keys-toggle:not([data-state="hidden"])::after,
-.term-quick-toggle[aria-expanded="true"]::after {
+.term-quick-toggle[aria-expanded="true"]::after,
+.term-secret-toggle[aria-expanded="true"]::after {
   content: "";
   position: absolute;
   left: 0.5rem;
@@ -2779,7 +2823,8 @@ body {
 
 /* The same "my panel is closed" dimming, keyed on `aria-expanded` because this
    toggle is a boolean where the pad's is a three-state cycle. */
-.term-quick-toggle[aria-expanded="false"] { color: var(--fg-dim); }
+.term-quick-toggle[aria-expanded="false"],
+.term-secret-toggle[aria-expanded="false"] { color: var(--fg-dim); }
 
 /* Reveals reconstructed scrollback. Sits above the pane rather than inside it
    so that revealing more cannot be mistaken for output the agent produced. */

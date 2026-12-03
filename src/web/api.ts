@@ -757,3 +757,19 @@ export async function fetchUsage(f: Fetch = fetch): Promise<UsageReport | null> 
   }
   return ((await res.json()) as { usage: UsageReport | null }).usage;
 }
+
+/** The answer to saving a secret: where it went and whether the agent was told. */
+export interface SecretResult { ok: boolean; file?: string; told?: boolean; detail: string | null }
+
+/**
+ * Save a secret into the agent's project `.env` (POST body only; see the
+ * route). Never resolves or rejects with the value in it.
+ */
+export async function saveSecret(id: string, name: string, value: string, f: Fetch = fetch): Promise<SecretResult> {
+  const res = await request(url(id, "secret"), { name, value }, f);
+  try {
+    return (await res.json()) as SecretResult;
+  } catch {
+    return { ok: false, detail: `the server answered ${res.status}, not JSON` };
+  }
+}

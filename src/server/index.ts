@@ -1,4 +1,5 @@
 import { createUsageReader, runClaudeUsage } from "@server/usage/claude-usage";
+import { writeEnvSecret } from "@server/secrets/env-file";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -1316,6 +1317,8 @@ const appDeps = {
   // Omitted in DEMO for the reason `readCommands` is: a screenshot must not
   // carry the operator's real usage. And where no `claude` is on the PATH.
   readUsage: DEMO ? undefined : usageReader(),
+  // Omitted in DEMO: a demo must never write to the operator's disk.
+  saveSecret: DEMO ? undefined : (dir: string, name: string, value: string) => writeEnvSecret(dir, name, value),
   // Omitted in DEMO for the same reason `readCommands` is, but with a sharper
   // edge: a demo that accepted an upload and dropped it would LOOK like it
   // worked. Absent, the route says "not configured" and means it.

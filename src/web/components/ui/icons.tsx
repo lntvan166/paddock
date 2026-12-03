@@ -58,6 +58,16 @@ export function FlashIcon({ className }: IconProps) {
   return <Svg className={className}><path d="M13 2L4.5 13.5H11l-1 8.5 8.5-11.5H12l1-8.5z" /></Svg>;
 }
 
+/** The secret control: a key, the shape every app uses for "a password". */
+export function KeyIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <circle cx="8" cy="15" r="4" />
+      <path d="M11 12l9-9M17 6l3 3M14.5 8.5l2 2" />
+    </Svg>
+  );
+}
+
 /** The attach control, left of the reply field. A frame with a sun and a hill:
  *  the same shape every messaging app uses for "a picture goes here". */
 export function ImageIcon({ className }: IconProps) {

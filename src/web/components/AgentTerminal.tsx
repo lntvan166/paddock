@@ -11,6 +11,7 @@ import { dropImageToken, imageToken, insertImageToken } from "@shared/image-toke
 import { AskDialogView } from "@web/components/AskDialogView";
 import { CommandList } from "@web/components/CommandList";
 import { QuickActions, QuickToggle } from "@web/components/QuickActions";
+import { SecretForm, SecretToggle } from "@web/components/SecretForm";
 import { OriginMark } from "@web/components/ui/OriginMark";
 import { StateWord } from "@web/components/ui/StateWord";
 import { StatusDot } from "@web/components/AgentRow";
@@ -286,6 +287,9 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
    * knows what they want to say.
    */
   const [quickOpen, setQuickOpen] = useState(false);
+  const [secretOpen, setSecretOpen] = useState(false);
+  // A `.env` has to be on the agent's own disk: this machine's agents only.
+  const canSaveSecret = agent.cwd !== "" && !(agent.origin === "core" && agent.agentId.slice(3).includes("/"));
   /**
    * Read ONCE per mount, not on every render: this is the operator's own list
    * from `localStorage`, and re-reading it while they type would be a storage
@@ -1101,7 +1105,7 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
           )}
           {feedback && (
             <p className={feedback.ok ? "term-note ok" : "term-note warn"} role="status">
-              {feedback.ok ? "Sent." : (feedback.detail ?? "Failed.")}
+              {feedback.ok ? (feedback.detail ?? "Sent.") : (feedback.detail ?? "Failed.")}
             </p>
           )}
 
@@ -1385,6 +1389,7 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
           {quickReplies.length > 0 && (
             <QuickToggle open={quickOpen} onToggle={() => setQuickOpen((v) => !v)} />
           )}
+          {canSaveSecret && <SecretToggle open={secretOpen} onToggle={() => setSecretOpen((v) => !v)} />}
 
           {/* STOP, and only while the agent is WORKING.
 
@@ -1445,6 +1450,16 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
               onSend={(text) => {
                 setQuickOpen(false);
                 void submitReply(text, "quick");
+              }}
+            />
+          )}
+
+          {secretOpen && (
+            <SecretForm
+              agentId={agent.agentId}
+              onDone={(r) => {
+                if (r.saved) setSecretOpen(false);
+                setFeedback({ ok: r.ok, detail: r.detail });
               }}
             />
           )}
