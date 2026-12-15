@@ -11,7 +11,9 @@ import { InstallHint } from "@web/components/InstallHint";
 import { MachineToggle } from "@web/components/MachineToggle";
 import { QuickAdd } from "@web/components/QuickAdd";
 import { ReleaseBanner } from "@web/components/ReleaseBanner";
-import { groupAgents, SECTION_ORDER, SECTION_TITLES, SectionHeader } from "@web/components/Section";
+import {
+  groupAgents, mirrorGroups, SECTION_ORDER, SECTION_TITLES, SectionHeader, unmirrored,
+} from "@web/components/Section";
 import { staleAttrs } from "@web/components/staleness";
 import { UpdateBar } from "@web/components/UpdateBar";
 import { UsageStrip } from "@web/components/UsageStrip";
@@ -64,7 +66,12 @@ export function Dashboard({ active = true }: { active?: boolean }) {
   // while an agent is open, so this is only ever visible in the split.
   const openId = useAgentRoute();
 
-  const groups = groupAgents(agents);
+  // Another machine's agents, opened here as `hc attach` tabs, are that
+  // machine's: they get a section of their own below this machine's, and no
+  // count that speaks for this machine (sections, Finding) includes them.
+  const local = unmirrored(agents);
+  const groups = groupAgents(local);
+  const mirrors = mirrorGroups(agents);
   const stale = isStale({ connected, lastMessageAt }, now);
 
   return (
@@ -117,7 +124,7 @@ export function Dashboard({ active = true }: { active?: boolean }) {
           )}
           <InstallHint />
           <UsageStrip />
-          {agents.length > 0 && <Finding agents={agents} now={now} />}
+          {local.length > 0 && <Finding agents={local} now={now} />}
           <MachineToggle agents={agents} />
 
           {SECTION_ORDER.map((key) => {
@@ -179,6 +186,25 @@ export function Dashboard({ active = true }: { active?: boolean }) {
               </section>
             );
           })}
+
+          {/* One section per mirrored machine, titled with its name. Plain rows
+              in triage order: each is a real terminal on this machine, so a
+              tap opens it exactly like any other agent, but its alarms are
+              that machine's paddock's to raise. */}
+          {mirrors.map(({ machine, agents: list }) => (
+            <section key={`mirror:${machine}`} data-mirror={machine}>
+              <SectionHeader title={machine} count={list.length} />
+              <div className="sec-panel">
+                {list.map((a) => (
+                  <AgentRow
+                    key={a.agentId} agent={a} now={now} selected={a.agentId === openId}
+                    onSelect={() => { location.hash = agentHash(a.agentId); }}
+                    actions={<AgentActions agent={a} onChanged={() => {}} />}
+                  />
+                ))}
+              </div>
+            </section>
+          ))}
 
           {agents.length === 0 && !stale && (
             <p className="dash-note">No agents detected.</p>

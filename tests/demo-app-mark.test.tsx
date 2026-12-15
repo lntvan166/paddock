@@ -35,7 +35,7 @@ test("the browser demo shows an app agent with the app mark and an app space", a
   try {
     installDemoBackend();
     const agents = await snapshotAgents();
-    const app = agents.filter((a) => a.origin === "core");
+    const app = agents.filter((a) => a.origin === "core" && !a.mirrorOf);
     expect(app.map((a) => a.name).sort()).toEqual(["changelog-sync", "release-notes"]);
     expect(app.find((a) => a.name === "release-notes")?.state).toBe("blocked");
 

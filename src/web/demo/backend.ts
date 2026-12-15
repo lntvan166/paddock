@@ -94,6 +94,28 @@ for (const s of APP_SEED) {
     seen: s.seen,
   });
 }
+// One agent of ANOTHER machine, opened here as an `hc attach build-box/t4`
+// tab — the same invented mirror `server/demo.ts` seeds — so the demo shows
+// the per-machine section. Core id, so its writes are refused like the rest.
+agents.push({
+  hostId: HOST_ID,
+  agentId: "hc.t3",
+  name: "cache-warmup",
+  task: "Prime the build cache",
+  state: "working",
+  workspaceId: APP_SPACE.spaceId,
+  workspaceLabel: APP_SPACE.label,
+  cwd: "/work/demo-docs",
+  harness: "claude",
+  stateSince: Date.now() - 240_000, stateSinceExact: true,
+  updatedAt: Date.now(),
+  acknowledgedAt: null,
+  hasJournal: false,
+  origin: "core",
+  turn: 3,
+  seen: null,
+  mirrorOf: { machine: "build-box", terminal: "t4" },
+});
 const appTabOf = new Map(APP_SEED.map((s) => [s.id, s.tab]));
 
 /**
@@ -120,7 +142,8 @@ function spacesFrom(list: Agent[]): Space[] {
     paneCount: 1,
     tabs: [{ tabId: `${a.workspaceId}:t1`, label: null, panes: [pane(a)] }],
   }));
-  const app = list.filter((a) => a.origin === "core");
+  // The mirror is another machine's agent: this tree shows this machine's.
+  const app = list.filter((a) => a.origin === "core" && !a.mirrorOf);
   if (app.length === 0) return tui;
   return [...tui, {
     spaceId: APP_SPACE.spaceId,

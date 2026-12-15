@@ -238,6 +238,15 @@ machine is never listed by this machine's own paddock: `relayMachines` in
 `herdr-core/adapter.ts` hides a temporary machine whose `--via` runs `paddock … pipe`, whatever
 `agents.machines` says, so the phone does not see the remote's agents twice.
 
+The tab the mod opens is still a terminal on THIS machine, and Claude Code inside it still reports
+its status, so this core lists it as an agent. `mirrorOf` in `herdr-core/adapter.ts` recognises
+one from its argv (`hc attach <machine>/<t>`, bare or inside Herdr's shell wrapper) and sets
+`Agent.mirrorOf`. The dashboard keeps such agents out of this machine's four sections and every
+count (the Finding sentence, the tab bar's needs-you badge: `unmirrored` in `Section.tsx` is the
+one filter) and lists them below, one section per machine titled with its name, in the same
+triage order (`mirrorGroups`). A row opens the local tab like any agent. The notifier never
+announces one: the remote's own paddock already does.
+
 ### Dependency direction
 
 The rule above holds per backend:

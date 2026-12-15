@@ -218,6 +218,23 @@ export interface Agent {
    * `all` can tell two machines' agents apart; see `MachineScope`.
    */
   machine?: string | null;
+  /**
+   * Core agents only: set when this terminal is THIS machine's Herdr tab
+   * running `hc attach <machine>/<terminal>`, i.e. another machine's agent
+   * opened here (the paddock-remote mod). Claude Code inside the tab still
+   * reports its status, so the local core lists the attach terminal as an
+   * agent. Unlike `machine`, the terminal itself is local, so the pane view
+   * works as for any agent; but the agent belongs to `machine`, whose own
+   * paddock lists and notifies for it. So the dashboard files it in that
+   * machine's own section, outside every count, and the notifier stays
+   * silent. Absent or null for every other agent.
+   */
+  mirrorOf?: { machine: string; terminal: string } | null;
+}
+
+/** Whether an agent is another machine's, mirrored here. See `Agent.mirrorOf`. */
+export function isMirror(agent: Agent): boolean {
+  return agent.mirrorOf !== undefined && agent.mirrorOf !== null;
 }
 
 /**

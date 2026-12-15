@@ -1,5 +1,6 @@
 import {
   compareAgents,
+  isMirror,
   SECTION_ORDER,
   sectionFor,
   type Agent,
@@ -25,6 +26,32 @@ export function groupAgents(agents: Agent[]): Record<SectionKey, Agent[]> {
   } as Record<SectionKey, Agent[]>;
   for (const a of [...agents].sort(compareAgents)) out[sectionFor(a)].push(a);
   return out;
+}
+
+/**
+ * This machine's agents: every agent but a mirror (`Agent.mirrorOf`). The
+ * one filter for every count and section that speaks for this machine — the
+ * triage sections, the Finding sentence, the tab bar's needs-you badge — so
+ * none of them can count another machine's agent and disagree with the rest.
+ */
+export function unmirrored(agents: Agent[]): Agent[] {
+  return agents.filter((a) => !isMirror(a));
+}
+
+/**
+ * Mirrored agents, one group per machine they belong to, machines by name.
+ * Each group is in the triage order the normal sections use (section, then
+ * recency) through the same shared comparator.
+ */
+export function mirrorGroups(agents: Agent[]): Array<{ machine: string; agents: Agent[] }> {
+  const by = new Map<string, Agent[]>();
+  for (const a of [...agents].sort(compareAgents)) {
+    if (!a.mirrorOf) continue;
+    const list = by.get(a.mirrorOf.machine);
+    if (list) list.push(a);
+    else by.set(a.mirrorOf.machine, [a]);
+  }
+  return [...by.keys()].sort().map((machine) => ({ machine, agents: by.get(machine)! }));
 }
 
 export const SECTION_TITLES: Record<SectionKey, string> = {

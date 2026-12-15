@@ -1,5 +1,5 @@
 import { paneHash } from "@shared/route";
-import type { Agent, AgentState, InlineKeyboard, NotifyTrigger } from "@shared/types";
+import { isMirror, type Agent, type AgentState, type InlineKeyboard, type NotifyTrigger } from "@shared/types";
 import type { Delta } from "@server/state/store";
 import { isConfigured, type SettingsStore } from "@server/settings/store";
 
@@ -281,6 +281,11 @@ export class Notifier {
     // `reconsider` would announce a state the agent has already left.
     this.#deferred.delete(a.agentId);
     if (!isTrigger(a.state)) return;
+    // Another machine's agent, opened here as an `hc attach` tab: that
+    // machine's own paddock announces it, and announcing it here too would
+    // ring the operator twice for one event. Checked after the bookkeeping
+    // above, so the state history stays whole; `mirrorOf` is fixed at start.
+    if (isMirror(a)) return;
 
     const s = this.o.settings.current();
     const trigger = triggerOf(a.state);

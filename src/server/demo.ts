@@ -45,7 +45,34 @@ const APP_SEED: Array<{ id: string; name: string; task: string; state: AgentStat
 ];
 
 export function demoAgents(now: number): Agent[] {
-  return [...tuiAgents(now), ...appAgents(now)];
+  return [...tuiAgents(now), ...appAgents(now), mirrorAgent(now)];
+}
+
+/**
+ * One agent of ANOTHER machine, opened here as an `hc attach build-box/t4`
+ * tab, so the demo shows the per-machine section mirrors are filed under.
+ * Invented, like the rest; not in the space tree, which shows this machine's.
+ */
+function mirrorAgent(now: number): Agent {
+  return {
+    hostId: DEMO_HOST_ID,
+    agentId: "hc.t3",
+    name: "cache-warmup",
+    task: "Prime the build cache",
+    state: "working",
+    workspaceId: DEMO_APP_SPACE_ID,
+    workspaceLabel: DEMO_APP_SPACE_LABEL,
+    cwd: "/srv/demo-docs",
+    harness: "claude",
+    stateSince: now - 240_000, stateSinceExact: true,
+    updatedAt: now,
+    acknowledgedAt: null,
+    hasJournal: false,
+    origin: "core",
+    turn: 3,
+    seen: null,
+    mirrorOf: { machine: "build-box", terminal: "t4" },
+  };
 }
 
 function appAgents(now: number): Agent[] {

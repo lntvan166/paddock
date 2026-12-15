@@ -16,11 +16,18 @@ const INVENTED_NAMES = new Set([
   "perf-audit", "docs-cleanup", "flaky-test-fix",
   // The two app agents (origin "core"), in the app space `docs-site`.
   "release-notes", "changelog-sync",
+  // Another machine's agent mirrored here (`mirrorOf`), in its own section.
+  "cache-warmup",
 ]);
 
 test("demo data covers every displayed state", () => {
   const states = new Set(demoAgents(NOW).map((a) => a.state));
   expect(states).toEqual(new Set(["blocked", "done", "working", "idle"]));
+});
+
+test("the demo mirrors one invented agent of another machine", () => {
+  const mirrors = demoAgents(NOW).filter((a) => a.mirrorOf);
+  expect(mirrors.map((a) => [a.name, a.mirrorOf])).toEqual([["cache-warmup", { machine: "build-box", terminal: "t4" }]]);
 });
 
 test("every demo name comes from the invented fixture set", () => {
@@ -43,7 +50,7 @@ test("demo agents all belong to the demo host", () => {
 // ── the app's agents in the CLI demo (origin "core") ─────────────────────────
 
 test("the CLI demo has two invented app agents, one blocked, in the app space docs-site", () => {
-  const app = demoAgents(NOW).filter((a) => a.origin === "core");
+  const app = demoAgents(NOW).filter((a) => a.origin === "core" && !a.mirrorOf);
   expect(app.map((a) => a.name).sort()).toEqual(["changelog-sync", "release-notes"]);
   for (const a of app) {
     expect(isCoreId(a.agentId), `${a.agentId} is not a core id`).toBe(true);
@@ -80,7 +87,7 @@ test("each demo tick reaches the store under each agent's own origin", () => {
   });
   src.tick();
   expect(origins.sort()).toEqual(["core", "herdr"]);
-  expect(store.snapshot().filter((a) => a.origin === "core")).toHaveLength(2);
+  expect(store.snapshot().filter((a) => a.origin === "core")).toHaveLength(3);
 });
 
 // ── the CLI demo's /history answers (server/demo.ts, `paddock --demo`) ──────

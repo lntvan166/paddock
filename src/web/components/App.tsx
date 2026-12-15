@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { sectionFor } from "@shared/types";
 import { useStore } from "@web/store";
+import { unmirrored } from "@web/components/Section";
 import { fetchPaneOutput, fetchSpaceTree, markOpened, sendPaneKey, sendPaneText } from "@web/api";
 import type { NavKey, SpaceTree, TreePane } from "@shared/types";
 import { PaneTerminal, SHELL_MIN_REFRESH_MS } from "@web/components/PaneTerminal";
@@ -205,7 +206,9 @@ export function App() {
    * the bar. Two derivations of one number is how two screens come to
    * disagree about it — the defect `HostHeader`'s counts comment records.
    */
-  const needsYou = agents.filter((a) => sectionFor(a) === "needs-you").length;
+  // `unmirrored`: another machine's agent mirrored here is that machine's
+  // paddock's to count, the same filter the dashboard's sections use.
+  const needsYou = unmirrored(agents).filter((a) => sectionFor(a) === "needs-you").length;
   const wide = useWide();
 
   /**

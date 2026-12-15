@@ -204,6 +204,11 @@ desktop's paddock (the phone would see the laptop's agents twice, once through
 each paddock). Recognised by its hc machine record: `temporary` and `via`
 naming `paddock pipe`. *(builder-check call)*
 
+The mod's `hc attach` tabs are local terminals, so the desktop's paddock does
+list them: it files each in its own section per remote machine (titled with the
+machine's name), outside every local count, and does not notify for them, since
+the remote's paddock already does (`Agent.mirrorOf`).
+
 ### 4.6 Failure behaviour
 
 - Relay off / identity refused: list header says so with the fix in one line.

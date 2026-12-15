@@ -85,6 +85,34 @@ export function machineOf(address: string): string | null {
   return i === -1 ? null : address.slice(0, i);
 }
 
+const MIRROR_MACHINE = /^[a-z0-9][a-z0-9-]*$/;
+const MIRROR_TERMINAL = /^t[0-9a-z]+$/;
+
+/**
+ * Whether a terminal on THIS machine is a tab mirroring another machine's
+ * terminal: its argv ends `hc attach <machine>/<t>` (the paddock-remote mod).
+ * Either those three words alone, or the Herdr tab wrapper
+ * `[shell, "-ic", "…", shell, "hc", "attach", "mac/t7"]`, recognised by the
+ * word before `hc` repeating argv[0]. That word must be a DIFFERENT element
+ * from argv[0]: in `["ssh", "hc", "attach", …]` it is argv[0] itself, which
+ * proves nothing, and `ssh box hc attach …` is not a tab of this machine.
+ * argv is fixed when the terminal starts, so this is read where the record is
+ * built and never patched by an event.
+ */
+export function mirrorOf(argv: readonly string[] | undefined): { machine: string; terminal: string } | null {
+  if (!argv || argv.length < 3) return null;
+  const n = argv.length;
+  if (argv[n - 3] !== "hc" || argv[n - 2] !== "attach") return null;
+  if (n !== 3 && !(n >= 5 && argv[n - 4] === argv[0])) return null;
+  const target = argv[n - 1]!;
+  const i = target.indexOf("/");
+  if (i === -1) return null;
+  const machine = target.slice(0, i);
+  const terminal = target.slice(i + 1);
+  if (!MIRROR_MACHINE.test(machine) || !MIRROR_TERMINAL.test(terminal)) return null;
+  return { machine, terminal };
+}
+
 /**
  * Machines reached through `paddock pipe`: a temporary machine whose `--via`
  * command is paddock itself, i.e. another paddock's relay. That machine's own
@@ -188,6 +216,9 @@ export function toCoreAgent(t: CoreTerminal, hostId: string): Agent | null {
     turn: t.turn ?? null,
     seen: toSeen(t.labels),
     machine: machineOf(t.address),
+    // Only THIS machine's tab is a mirror: an added machine's terminal is
+    // already filed under that machine.
+    mirrorOf: isRemoteTerminal(t.address) ? null : mirrorOf(t.argv),
   };
 }
 
