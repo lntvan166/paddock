@@ -30,7 +30,7 @@ import { PresenceStore } from "@server/state/presence";
 import { Supervisor } from "@server/supervisor";
 import { CoreSupervisor } from "@server/herdr-core/supervisor";
 import { CoreClient, CoreGenerationError, locateCoreSocket } from "@server/herdr-core/socket";
-import { findCoreBinary, relayArgv, relaySocket } from "@server/herdr-core/relay";
+import { findCoreBinary, relayArgv, relayBlockedBy, relayEnv, relaySocket } from "@server/herdr-core/relay";
 import { createJournalReader, defaultRoots, type JournalReader } from "@server/journal/read";
 import { shapeMessage, shapeSummary } from "@server/herdr/shape";
 import { Hub } from "@server/ws/hub";
@@ -1488,18 +1488,20 @@ if (command === "serve" && serviceKindOf(process.env) !== undefined) {
     const tailnetAllowed = () => tailnetHosts(publicHosts(), cfg.host);
     const tailnetApp = createApp({ ...appDeps, publicHosts: tailnetAllowed });
     const tailnetPort = TAILNET_PORT;
+    const relayBlocked = cfg.remoteTerminals ? relayBlockedBy(process.env) : null;
     const tailnet = startTailnetListener({
       app: tailnetApp,
       websocket: hubSocket,
       port: tailnetPort,
       login: cfg.login,
       publicHosts: tailnetAllowed,
-      relay: { enabled: cfg.remoteTerminals, socket: coreRelaySocket() },
+      relay: { enabled: cfg.remoteTerminals && relayBlocked === null, socket: coreRelaySocket(), blockedBy: relayBlocked },
     });
     if (tailnet.ok) {
       console.info(`tailscale: listening on 127.0.0.1:${tailnet.port} for https://${cfg.host} (allows ${cfg.login})`);
-      remoteTerminals = cfg.remoteTerminals;
-      console.info(`tailscale: remote terminals (/api/core) are ${cfg.remoteTerminals ? "on" : "off"}`);
+      remoteTerminals = cfg.remoteTerminals && relayBlocked === null;
+      if (relayBlocked !== null) console.info(`tailscale: ${relayBlocked}`);
+      else console.info(`tailscale: remote terminals (/api/core) are ${cfg.remoteTerminals ? "on" : "off"}`);
     } else {
       warn(
         `paddock: tailnet listener not started — ${tailnet.error}. ` +
@@ -1736,8 +1738,9 @@ if (command === "tunnel") {
 /**
  * The `/api/core` relay's socket handlers: every connection spawns
  * `herdr-core connect` — paddock watches herdr-core's default session (see
- * `locateCoreSocket`), so no `--session` — and stderr is logged line by line at
- * INFO, so a refusal from the core is visible rather than lost.
+ * `locateCoreSocket`), so no `--session`, and `HC_SESSION` is taken out of the
+ * child's env (`relayEnv`) so it cannot pick another one — and stderr is logged
+ * line by line at INFO, so a refusal from the core is visible rather than lost.
  */
 function coreRelaySocket() {
   const log = (m: string) => console.info(m);
@@ -1748,7 +1751,7 @@ function coreRelaySocket() {
       return bin === null ? null : relayArgv({ bin, session: null });
     },
     spawn: (argv) => {
-      const child = Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+      const child = Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: relayEnv(process.env) });
       void (async () => {
         let rest = "";
         const decoder = new TextDecoder();

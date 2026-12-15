@@ -3,7 +3,7 @@ import { connect } from "node:net";
 import type { WebSocketHandler } from "bun";
 import { startTailnetListener, tailnetHosts } from "@server/tailscale/listener";
 import { hubWebSocket, parseClientMessage, type WsData } from "@server/ws/serve";
-import { relaySocket } from "@server/herdr-core/relay";
+import { relayBlockedBy, relaySocket } from "@server/herdr-core/relay";
 import { createApp } from "@server/routes";
 import { AgentStore } from "@server/state/store";
 import { Hub } from "@server/ws/hub";
@@ -217,7 +217,7 @@ test("tailnetRefusal is used only by the tailnet listener", async () => {
 // ---- /api/core: the herdr-core relay ------------------------------------------
 
 /** A listener with a relay whose child is a fake that records what reaches stdin. */
-function relayHarness(enabled: boolean) {
+function relayHarness(enabled: boolean, blockedBy: string | null = null) {
   const stdin: Uint8Array[] = [];
   const spawned: string[][] = [];
   const consulted: string[] = [];
@@ -242,7 +242,7 @@ function relayHarness(enabled: boolean) {
     port: 0,
     login: LOGIN,
     publicHosts: () => tailnetHosts([], HOST),
-    relay: { enabled, socket },
+    relay: { enabled, socket, blockedBy },
   });
   if (!r.ok) throw new Error(`listener did not start: ${r.error}`);
   stops.push(r.stop);
@@ -298,6 +298,16 @@ test("/api/core upgrade with the relay off is 403 naming the CLI switch", async 
   const res = await raw(h.port, { path: "/api/core", headers: { ...RELAY_WS, "Tailscale-User-Login": LOGIN } });
   expect(res.status).toBe(403);
   expect(JSON.parse(res.body).detail).toContain("paddock tailscale --allow-remote-terminals");
+  expect(h.spawned).toEqual([]);
+});
+
+test("/api/core with the relay blocked by the environment is 403 with that detail, nothing spawned", async () => {
+  const why = relayBlockedBy({ PADDOCK_HC_SOCKET: "/path/to/core.sock" })!;
+  const h = relayHarness(true, why);
+  const res = await raw(h.port, { path: "/api/core", headers: { ...RELAY_WS, "Tailscale-User-Login": LOGIN } });
+  expect(res.status).toBe(403);
+  expect(JSON.parse(res.body)).toEqual({ ok: false, detail: why });
+  expect(h.consulted).toEqual([]);
   expect(h.spawned).toEqual([]);
 });
 

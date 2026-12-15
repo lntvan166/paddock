@@ -25,7 +25,12 @@ export interface TailnetListenerOpts {
    * The herdr-core relay at `/api/core`. Absent or `enabled:false` answers 403
    * naming the CLI switch; only `tailscale.json` (written by the CLI) turns it on.
    */
-  relay?: { enabled: boolean; socket: RelaySocket };
+  relay?: {
+    enabled: boolean;
+    socket: RelaySocket;
+    /** Set when this environment cannot run the relay: answered as the 403's detail, whatever `enabled` says. */
+    blockedBy?: string | null;
+  };
 }
 
 /** The sentence a refused `/api/core` carries: what is off and the one way to turn it on. */
@@ -109,6 +114,9 @@ export function startTailnetListener(o: TailnetListenerOpts): TailnetListener {
  * would add their identity) from opening the socket.
  */
 function relayUpgrade(req: Request, srv: Server<WsData>, o: TailnetListenerOpts): Response | undefined {
+  if (o.relay?.blockedBy) {
+    return Response.json({ ok: false, detail: o.relay.blockedBy }, { status: 403 });
+  }
   if (o.relay === undefined || !o.relay.enabled) {
     return Response.json({ ok: false, detail: RELAY_OFF_DETAIL }, { status: 403 });
   }

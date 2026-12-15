@@ -76,6 +76,31 @@ export function relayArgv(o: { bin: string; session: string | null }): string[] 
   return o.session === null ? [o.bin, "connect"] : [o.bin, "connect", "--session", o.session];
 }
 
+/**
+ * The relay child's environment: paddock's own, minus `HC_SESSION`. paddock
+ * lists herdr-core's default session (`locateCoreSocket` never reads
+ * `HC_SESSION`), so a child that inherited it would attach to another session
+ * than the one whose terminals the remote was shown.
+ */
+export function relayEnv(env: Record<string, string | undefined>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) if (k !== "HC_SESSION" && v !== undefined) out[k] = v;
+  return out;
+}
+
+/**
+ * Why the relay cannot run in this environment, or null when it can.
+ * `PADDOCK_HC_SOCKET` points paddock at a socket path, and `herdr-core connect`
+ * takes no socket path, so the child would reach a different core than the one
+ * paddock lists.
+ */
+export function relayBlockedBy(env: Record<string, string | undefined>): string | null {
+  if (!env.PADDOCK_HC_SOCKET) return null;
+  return "remote terminals are disabled on this machine: PADDOCK_HC_SOCKET is set, " +
+    "and herdr-core connect cannot be pointed at a socket path, so the relay would reach " +
+    "a different herdr-core than the one paddock lists; unset PADDOCK_HC_SOCKET to use them";
+}
+
 /** `herdr-core` on PATH, else `~/.local/bin/herdr-core` (its installer's home), else null. */
 export function findCoreBinary(
   o: { which?: (b: string) => string | null; home?: string; exists?: (p: string) => boolean } = {},

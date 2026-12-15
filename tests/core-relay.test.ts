@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import {
   findCoreBinary,
   relayArgv,
+  relayBlockedBy,
+  relayEnv,
   relaySocket,
   type ChildLike,
   type RelayConn,
@@ -75,6 +77,21 @@ test("relayArgv is connect, plus --session only for a named session", () => {
   expect(relayArgv({ bin: "/x/herdr-core", session: "work" })).toEqual([
     "/x/herdr-core", "connect", "--session", "work",
   ]);
+});
+
+test("relayEnv drops HC_SESSION and keeps the rest, so the child attaches to the session paddock lists", () => {
+  const env = { PATH: "/usr/bin", HOME: "/path/to/home", HC_SESSION: "work", HC_SOCKET: "/path/to/s.sock", GONE: undefined };
+  expect(relayEnv(env)).toEqual({ PATH: "/usr/bin", HOME: "/path/to/home", HC_SOCKET: "/path/to/s.sock" });
+  expect(env.HC_SESSION, "the input is not modified").toBe("work");
+});
+
+test("relayBlockedBy names PADDOCK_HC_SOCKET when it is set, else null", () => {
+  expect(relayBlockedBy({})).toBeNull();
+  expect(relayBlockedBy({ PADDOCK_HC_SOCKET: "" })).toBeNull();
+  expect(relayBlockedBy({ HC_SESSION: "work" })).toBeNull();
+  const why = relayBlockedBy({ PADDOCK_HC_SOCKET: "/path/to/core.sock" });
+  expect(why).toContain("PADDOCK_HC_SOCKET");
+  expect(why).toContain("herdr-core connect cannot be pointed at a socket path");
 });
 
 test("findCoreBinary prefers PATH, then ~/.local/bin, else null", () => {
