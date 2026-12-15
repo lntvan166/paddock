@@ -23,6 +23,48 @@ export type RemoteOutcome =
 
 const said = (r: { out: string; err: string }) => r.err.trim() || r.out.trim();
 
+/** How long one hc call may take before it is given up on. */
+export const HC_TIMEOUT_MS = 10_000;
+
+/** Exit code a bounded call reports when it ran over (as `timeout(1)` does). */
+export const TIMED_OUT = 124;
+
+/**
+ * `run`, bounded: a call that has not answered in `ms` resolves as exit 124
+ * with a one-line reason. A hung hc (a stuck daemon) would otherwise leave
+ * health on its last reading for ever and Sleep / Wake unanswered. This only
+ * stops WAITING; the real runner (`spawnRunWithin`) also kills the child.
+ */
+export function bounded(run: Run, ms: number): Run {
+  return (argv) => new Promise((resolve, reject) => {
+    const t = setTimeout(() => resolve({
+      code: TIMED_OUT, out: "", err: `\`${argv.slice(0, 3).join(" ")}\` timed out after ${ms / 1000} s`,
+    }), ms);
+    run(argv).then(
+      (r) => { clearTimeout(t); resolve(r); },
+      (e) => { clearTimeout(t); reject(e); },
+    );
+  });
+}
+
+/**
+ * hc's answer for a name it does not know: `{"error":{"kind":"machine_unknown",
+ * ...}}` (exit 4), on stdout or stderr. Parsed, not pattern-matched: "command
+ * not found" must never read as a Sleep that worked.
+ */
+function isMachineUnknown(r: { out: string; err: string }): boolean {
+  for (const text of [r.out, r.err]) {
+    try {
+      const j = JSON.parse(text) as { error?: { kind?: unknown } } | null;
+      if (j?.error?.kind === "machine_unknown") return true;
+    } catch {
+      // Not JSON: not hc's structured error, so not this answer.
+      continue;
+    }
+  }
+  return false;
+}
+
 /** `hc machine ls`, or the line that says why it failed. */
 async function listMachines(run: Run): Promise<CoreMachineView[] | string> {
   const r = await run(["hc", "machine", "ls", "--json"]);
@@ -35,11 +77,12 @@ async function listMachines(run: Run): Promise<CoreMachineView[] | string> {
 }
 
 export async function sleepRemote(
-  o: { run: Run; configDir: string; warn: (m: string) => void },
+  o: { run: Run; configDir: string; warn: (m: string) => void; timeoutMs?: number },
 ): Promise<RemoteOutcome> {
   const cfg = await readRemoteConfig(o.configDir, o.warn);
   if (cfg === null) return { ok: false, status: 404, detail: NO_REMOTE };
-  const machines = await listMachines(o.run);
+  const run = bounded(o.run, o.timeoutMs ?? HC_TIMEOUT_MS);
+  const machines = await listMachines(run);
   if (typeof machines === "string") return { ok: false, status: 502, detail: machines };
   if (!machines.some((m) => m.name === cfg.machine)) return { ok: true, state: "asleep" };
   // The same rule `paddock remote add` keeps: only a machine paddock made may
@@ -48,25 +91,26 @@ export async function sleepRemote(
   if (!relayMachines(machines).has(cfg.machine)) {
     return { ok: false, status: 409, detail: `the hc machine named ${cfg.machine} is not a paddock relay; not removing it` };
   }
-  const rm = await o.run(["hc", "machine", "rm", cfg.machine, "--json"]);
+  const rm = await run(["hc", "machine", "rm", cfg.machine, "--json"]);
   if (rm.code === 0) return { ok: true, state: "asleep" };
   // Gone between the list and the rm: what Sleep wanted.
-  if (/unknown machine|no (such )?machine|not found/i.test(said(rm))) return { ok: true, state: "asleep" };
+  if (isMachineUnknown(rm)) return { ok: true, state: "asleep" };
   const detail = `hc machine rm ${cfg.machine} failed (exit ${rm.code}): ${said(rm)}`;
   o.warn(`[remote] ${detail}`);
   return { ok: false, status: 502, detail };
 }
 
 export async function wakeRemote(
-  o: Omit<RemoteOpts, "url" | "name">,
+  o: Omit<RemoteOpts, "url" | "name"> & { timeoutMs?: number },
 ): Promise<RemoteOutcome> {
   const cfg = await readRemoteConfig(o.configDir, o.warn);
   if (cfg === null) return { ok: false, status: 404, detail: NO_REMOTE };
   // runRemoteAdd says a refusal as its last warning; an earlier one (an hc
   // version difference) does not stop it.
   const warned: string[] = [];
+  const { timeoutMs, ...opts } = o;
   const code = await runRemoteAdd({
-    ...o, url: cfg.url, name: cfg.machine,
+    ...opts, run: bounded(o.run, timeoutMs ?? HC_TIMEOUT_MS), url: cfg.url, name: cfg.machine,
     warn: (m) => { warned.push(m); o.warn(m); },
   });
   if (code === 0) return { ok: true, state: "connected" };
@@ -82,9 +126,13 @@ const HC_STATES: ReadonlySet<string> = new Set(["connected", "connecting", "unre
  * per run of failures, not on every poll.
  */
 export function createRemoteStatus(o: {
-  run: Run; configDir: string; warn: (m: string) => void; now?: () => number; ttlMs?: number;
-}): { current(): RemoteHealth | null; refresh(): Promise<RemoteHealth | null> } {
+  run: Run; configDir: string; warn: (m: string) => void; now?: () => number; ttlMs?: number; timeoutMs?: number;
+}): {
+  current(): RemoteHealth | null;
+  refresh(opts?: { fresh?: boolean }): Promise<RemoteHealth | null>;
+} {
   const now = o.now ?? Date.now;
+  const run = bounded(o.run, o.timeoutMs ?? HC_TIMEOUT_MS);
   const ttl = o.ttlMs ?? 5_000;
   let value: RemoteHealth | null = null;
   let readAt = -Infinity;
@@ -99,7 +147,7 @@ export function createRemoteStatus(o: {
   async function read(): Promise<RemoteHealth | null> {
     const cfg = await readRemoteConfig(o.configDir, warnOnce);
     if (cfg === null) return null;
-    const machines = await listMachines(o.run);
+    const machines = await listMachines(run);
     if (typeof machines === "string") {
       warnOnce(`[remote] ${machines}`);
       return { machine: cfg.machine, state: "unreachable" };
@@ -112,11 +160,21 @@ export function createRemoteStatus(o: {
     return { machine: cfg.machine, state: "unreachable" };
   }
 
-  function refresh(): Promise<RemoteHealth | null> {
-    inflight ??= read()
+  /**
+   * One read at a time. `fresh` (after a Sleep or Wake) never joins a read
+   * that started BEFORE the change, which would answer with the old state: it
+   * waits that one out and reads again.
+   */
+  function refresh(opts: { fresh?: boolean } = {}): Promise<RemoteHealth | null> {
+    if (inflight !== null && !opts.fresh) return inflight;
+    const before: Promise<unknown> = inflight ?? Promise.resolve();
+    const p: Promise<RemoteHealth | null> = before
+      .catch(() => undefined) // that read's own caller sees its failure
+      .then(read)
       .then((v) => { value = v; readAt = now(); return v; })
-      .finally(() => { inflight = null; });
-    return inflight;
+      .finally(() => { if (inflight === p) inflight = null; });
+    inflight = p;
+    return p;
   }
 
   return {

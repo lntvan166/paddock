@@ -344,8 +344,10 @@ version, which `paddock remote add` compares with the local `hc`, and
 `remote`: `{machine, state}` for the machine in `remote.json` (hc's state for
 it, `asleep` when hc no longer lists it, `unreachable` when `hc machine ls`
 fails, logged once), or `null` with no `remote.json`. Read from a 5 s cache
-(`createRemoteStatus`) so health stays cheap; Sleep and Wake re-read it before
-answering. The Agents screen's `RemoteRow` draws it under the machine switch.
+(`createRemoteStatus`) so health stays cheap; Sleep and Wake force a fresh read
+before answering. Every hc call there is killed after 10 s (`spawnRunWithin`),
+so a stuck hc reads as `unreachable` and a Sleep or Wake answers 502, and the
+PWA's request gives up after 60 s. The Agents screen's `RemoteRow` draws it under the machine switch.
 
 A pane route answers `404` for an unknown pane and `409` for a pane that has
 an agent — pointing at the agent route — and both are deliberate outcomes

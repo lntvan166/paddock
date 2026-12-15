@@ -26,7 +26,7 @@ const POLL_MS = 15_000;
  * is the retry). `needs_login` offers neither: the fix is `hc machine login`
  * on this desktop, which no button here can do.
  */
-export function RemoteRow() {
+export function RemoteRow({ requestTimeoutMs }: { requestTimeoutMs?: number } = {}) {
   const [remote, setRemote] = useState<RemoteHealth | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -56,7 +56,7 @@ export function RemoteRow() {
     setBusy(true);
     setError(null);
     try {
-      await remoteAction(v);
+      await remoteAction(v, fetch, requestTimeoutMs);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

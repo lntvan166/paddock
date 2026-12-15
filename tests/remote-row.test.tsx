@@ -119,3 +119,28 @@ test("needs_login offers no button: the fix is hc machine login, which no tap ca
   expect(row(el)?.textContent).toContain("needs login");
   expect(button(el)).toBeNull();
 });
+
+test("a server that never answers cannot hold the button on … for good", async () => {
+  const posts: (AbortSignal | null | undefined)[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/api/health")) {
+      return new Response(JSON.stringify({ ok: true, remote: { machine: "build-box", state: "asleep" } }), { status: 200 });
+    }
+    posts.push(init?.signal);
+    // Never answers; only the request's own signal ends it.
+    return new Promise<Response>((_, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+    });
+  }) as never;
+  const el = await render(<RemoteRow requestTimeoutMs={30} />);
+  await settle();
+  await click(button(el));
+  expect(button(el)?.textContent).toBe("…");
+  await new Promise((r) => setTimeout(r, 80));
+  await settle();
+  expect(posts[0]).toBeInstanceOf(AbortSignal);
+  expect(button(el)?.disabled).toBe(false);
+  expect(button(el)?.textContent).toBe("Wake");
+  expect(el.querySelector("[data-field=remote-row] .remote-error")?.textContent).toContain("no answer");
+});

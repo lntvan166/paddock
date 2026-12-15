@@ -20,6 +20,32 @@ export const spawnRun: Run = async (argv) => {
   return { code, out, err };
 };
 
+/**
+ * `spawnRun` with a deadline: a child still running after `ms` is killed and
+ * reported as exit 124 with a one-line reason, so a hung command can never
+ * hold its caller (or a process slot) for good.
+ */
+export function spawnRunWithin(ms: number): Run {
+  return async (argv) => {
+    let p;
+    try {
+      p = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    } catch (e) {
+      return { code: 127, out: "", err: (e as Error).message };
+    }
+    let timedOut = false;
+    const t = setTimeout(() => { timedOut = true; p.kill(); }, ms);
+    const [out, err, code] = await Promise.all([
+      new Response(p.stdout).text(),
+      new Response(p.stderr).text(),
+      p.exited,
+    ]);
+    clearTimeout(t);
+    if (timedOut) return { code: 124, out, err: `\`${argv.slice(0, 3).join(" ")}\` timed out after ${ms / 1000} s and was stopped` };
+    return { code, out, err };
+  };
+}
+
 /** Run, and throw a `ServiceError` naming the command when it exits non-zero. */
 export async function must(run: Run, argv: string[]): Promise<string> {
   const r = await run(argv);

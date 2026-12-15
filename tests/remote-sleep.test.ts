@@ -32,7 +32,7 @@ const sshMachine = (name: string) => ({
   name, host: name, id: `id-${name}`, state: "connected", version: "0.1.23", target: `ssh://${name}.example-team.ts.net`,
 });
 
-function fakeRun(o: { machines?: object[]; lsCode?: number; rmCode?: number; rmErr?: string } = {}) {
+function fakeRun(o: { machines?: object[]; lsCode?: number; rmCode?: number; rmErr?: string; rmOut?: string } = {}) {
   const calls: string[][] = [];
   const run = async (argv: string[]) => {
     calls.push(argv);
@@ -42,7 +42,7 @@ function fakeRun(o: { machines?: object[]; lsCode?: number; rmCode?: number; rmE
       if (o.lsCode) return { code: o.lsCode, out: "", err: "no hc server" };
       return { code: 0, out: JSON.stringify({ machines: o.machines ?? [] }), err: "" };
     }
-    if (key === "hc machine rm") return { code: o.rmCode ?? 0, out: "", err: o.rmErr ?? "" };
+    if (key === "hc machine rm") return { code: o.rmCode ?? 0, out: o.rmOut ?? "", err: o.rmErr ?? "" };
     return { code: 0, out: "{}", err: "" };
   };
   return { calls, run };
@@ -70,10 +70,85 @@ test("sleep on a machine hc no longer lists is already asleep, and runs no rm", 
   expect(r.calls.some((c) => c[2] === "rm")).toBe(false);
 });
 
-test("an 'unknown machine' answer from hc machine rm counts as asleep", async () => {
+/** hc's real answer for a name it does not know: exit 4, this JSON. */
+const UNKNOWN = JSON.stringify({ error: { kind: "machine_unknown", message: 'unknown machine "mac"' } });
+
+test("hc's machine_unknown answer from rm counts as asleep, on stdout or stderr", async () => {
   await writeRemote();
-  const r = fakeRun({ machines: [relay("mac")], rmCode: 1, rmErr: "error: unknown machine: mac" });
-  expect(await sleepRemote({ run: r.run, configDir: dir, warn: () => {} })).toEqual({ ok: true, state: "asleep" });
+  for (const where of ["out", "err"] as const) {
+    const r = fakeRun({ machines: [relay("mac")], rmCode: 4, ...(where === "out" ? { rmOut: UNKNOWN } : { rmErr: UNKNOWN }) });
+    expect(await sleepRemote({ run: r.run, configDir: dir, warn: () => {} })).toEqual({ ok: true, state: "asleep" });
+  }
+});
+
+test("'command not found' is not a successful Sleep", async () => {
+  await writeRemote();
+  const r = fakeRun({ machines: [relay("mac")], rmCode: 127, rmErr: "hc: command not found" });
+  const out = await sleepRemote({ run: r.run, configDir: dir, warn: () => {} });
+  expect(out.ok).toBe(false);
+  // Nor is another kind of hc error that happens to mention a machine.
+  const other = JSON.stringify({ error: { kind: "machine_busy", message: "machine not found in time" } });
+  const r2 = fakeRun({ machines: [relay("mac")], rmCode: 4, rmErr: other });
+  expect((await sleepRemote({ run: r2.run, configDir: dir, warn: () => {} })).ok).toBe(false);
+});
+
+test("a hung hc call is cut off: Sleep answers 502 in one line", async () => {
+  await writeRemote();
+  const hang = async () => new Promise<never>(() => {});
+  const out = await sleepRemote({ run: hang, configDir: dir, warn: () => {}, timeoutMs: 20 });
+  expect(out).toMatchObject({ ok: false, status: 502 });
+  if (!out.ok) {
+    expect(out.detail).toContain("timed out");
+    expect(out.detail).not.toContain("\n");
+  }
+});
+
+test("a hung hc call is cut off: Wake answers 502 too", async () => {
+  await writeRemote();
+  const hang = async () => new Promise<never>(() => {});
+  const out = await wakeRemote({ run: hang, fetch: healthyRemote, configDir: dir, paddockPath: "/usr/bin/paddock", log: () => {}, warn: () => {}, timeoutMs: 20 });
+  expect(out).toMatchObject({ ok: false, status: 502 });
+  if (!out.ok) expect(out.detail).toContain("timed out");
+});
+
+test("a hung hc machine ls reads as unreachable, said once, and the next read still runs", async () => {
+  await writeRemote();
+  const warned: string[] = [];
+  let calls = 0;
+  const hang = async () => { calls++; return new Promise<never>(() => {}); };
+  let t = 0;
+  const s = createRemoteStatus({ run: hang, configDir: dir, warn: (m) => warned.push(m), now: () => t, timeoutMs: 20 });
+  expect(await s.refresh()).toEqual({ machine: "mac", state: "unreachable" });
+  t = 10_000;
+  expect(await s.refresh()).toEqual({ machine: "mac", state: "unreachable" });
+  expect(calls).toBe(2);
+  expect(warned).toHaveLength(1);
+  expect(warned[0]).toContain("timed out");
+});
+
+test("a fresh refresh does not reuse a read that started before it", async () => {
+  await writeRemote();
+  let state = "connected";
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  let first = true;
+  const run = async (argv: string[]) => {
+    if (argv[2] === "ls") {
+      const snapshot = state;
+      if (first) { first = false; await gate; }
+      return { code: 0, out: JSON.stringify({ machines: snapshot === "gone" ? [] : [relay("mac", snapshot)] }), err: "" };
+    }
+    return { code: 0, out: "", err: "" };
+  };
+  const s = createRemoteStatus({ run, configDir: dir, warn: () => {} });
+  const stale = s.refresh(); // started before the rm
+  await Bun.sleep(5);
+  state = "gone"; // the rm happened
+  const fresh = s.refresh({ fresh: true });
+  release();
+  expect(await stale).toEqual({ machine: "mac", state: "connected" });
+  expect(await fresh).toEqual({ machine: "mac", state: "asleep" });
+  expect(s.current()).toEqual({ machine: "mac", state: "asleep" });
 });
 
 test("any other rm failure is a refusal that says what hc said", async () => {
@@ -239,4 +314,14 @@ test("cross-origin is refused by the write gate, and GET is not a route", async 
 
 test("no remote dependency: the routes 404", async () => {
   expect((await app().request("/api/remote/sleep", { method: "POST" })).status).toBe(404);
+});
+
+test("spawnRunWithin kills a child that runs over and says so in one line", async () => {
+  const { spawnRunWithin } = await import("@server/lifecycle/service/run");
+  const started = Date.now();
+  const r = await spawnRunWithin(100)(["sleep", "5"]);
+  expect(Date.now() - started).toBeLessThan(2_000);
+  expect(r.code).toBe(124);
+  expect(r.err).toContain("timed out");
+  expect((await spawnRunWithin(2_000)(["true"])).code).toBe(0);
 });

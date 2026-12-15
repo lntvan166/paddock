@@ -39,9 +39,9 @@ import { publicHostsFrom } from "@server/origin";
 import { readTailscaleConfig, tailnetPortFrom } from "@server/tailscale/config";
 import { startTailnetListener, tailnetHosts } from "@server/tailscale/listener";
 import { runTailscale, runTailscaleOff } from "@server/tailscale/command";
-import { spawnRun } from "@server/lifecycle/service/run";
+import { spawnRun, spawnRunWithin } from "@server/lifecycle/service/run";
 import { resolvePaddockPath, runRemoteAdd, runRemoteRm } from "@server/remote/command";
-import { createRemoteStatus, sleepRemote, wakeRemote } from "@server/remote/sleep";
+import { createRemoteStatus, HC_TIMEOUT_MS, sleepRemote, wakeRemote } from "@server/remote/sleep";
 import { runAttach } from "@server/remote/attach";
 import { runPipe } from "@server/remote/pipe";
 import { buildIdFrom } from "@server/build-id";
@@ -1330,22 +1330,25 @@ let remoteTerminals = false;
 // the Sleep / Wake routes. Not in --demo: its config dir is a fresh empty one,
 // and a demo must never run `hc machine rm` or `add` — its routes refuse.
 const remoteWarn = (m: string) => console.warn(`paddock: ${m}`);
-const remoteStatus = DEMO ? null : createRemoteStatus({ run: spawnRun, configDir: CONFIG_DIR, warn: remoteWarn });
+// Every hc call here is killed if it runs over: a stuck hc must not freeze
+// health or leave a Sleep / Wake unanswered.
+const hcRun = spawnRunWithin(HC_TIMEOUT_MS);
+const remoteStatus = DEMO ? null : createRemoteStatus({ run: hcRun, configDir: CONFIG_DIR, warn: remoteWarn });
 void remoteStatus?.refresh().catch((e) => remoteWarn(`[remote] cannot read the remote's state: ${(e as Error).message}`));
 const remoteActions = DEMO ? demoRemote() : {
   async sleep() {
-    const out = await sleepRemote({ run: spawnRun, configDir: CONFIG_DIR, warn: remoteWarn });
+    const out = await sleepRemote({ run: hcRun, configDir: CONFIG_DIR, warn: remoteWarn });
     // Re-read now, so the health the client fetches next says what just happened.
-    await remoteStatus?.refresh();
+    await remoteStatus?.refresh({ fresh: true });
     return out;
   },
   async wake() {
     const out = await wakeRemote({
-      run: spawnRun, fetch, configDir: CONFIG_DIR,
+      run: hcRun, fetch, configDir: CONFIG_DIR,
       paddockPath: resolvePaddockPath(Bun.which("paddock"), process.execPath),
       log: (m) => console.info(`paddock: ${m}`), warn: remoteWarn,
     });
-    await remoteStatus?.refresh();
+    await remoteStatus?.refresh({ fresh: true });
     return out;
   },
 };

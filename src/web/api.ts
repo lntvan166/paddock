@@ -699,15 +699,29 @@ export async function fetchHealth(f: Fetch = fetch): Promise<HealthBody> {
   return (await res.json()) as HealthBody;
 }
 
+/** Longer than the server's worst case: Wake can wait out a health check
+ *  (8 s) and several hc calls (10 s each) before it answers. */
+export const REMOTE_ACTION_TIMEOUT_MS = 60_000;
+
 /**
  * Sleep or Wake the remote machine (`remote.json` on the server). A POST with
  * NO body: the client chooses nothing — which machine and which URL are the
  * server's to know. A refusal rejects with its `detail`.
  */
 export async function remoteAction(
-  verb: "sleep" | "wake", f: Fetch = fetch,
+  verb: "sleep" | "wake", f: Fetch = fetch, timeoutMs = REMOTE_ACTION_TIMEOUT_MS,
 ): Promise<Extract<RemoteActionResult, { ok: true }>> {
-  const res = await f(`/api/remote/${verb}`, { method: "POST" });
+  let res: Response;
+  try {
+    // Bounded: a server that never answers must not leave the button on "…".
+    res = await f(`/api/remote/${verb}`, { method: "POST", signal: AbortSignal.timeout(timeoutMs) });
+  } catch (e) {
+    const name = (e as { name?: unknown } | null)?.name;
+    if (name === "TimeoutError" || name === "AbortError") {
+      throw new Error(`no answer from the server in ${Math.round(timeoutMs / 1000)} s; it may still finish`);
+    }
+    throw e;
+  }
   if (!res.ok) {
     const detail = await detailFrom(res);
     throw new RequestFailed(res.status, detail ?? `request failed: ${res.status}`);
