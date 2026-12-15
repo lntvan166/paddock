@@ -36,7 +36,9 @@ class FakeClient implements CoreClientLike {
   onSnapshot!: (s: CoreSubscribeResult) => void;
   onEvent!: (e: CoreEvent | CoreUnknownEvent) => void;
   hello = async () => ({ core: { id: "c", name: "c" }, features: [], framed: false, generation: 1, methods: [] }) as never;
-  request = async () => ({ version: "9.9.9" }) as never;
+  request = async (method?: string) => (method === "terminal.list"
+    ? { hidden_finished: 0, machines: [{ name: "build-box", host: "h", id: "b", state: "connected", target: "ssh://build-box.example-team.ts.net", version: "1" }], terminals: [] }
+    : { version: "9.9.9" }) as never;
   subscribe = async (a: any, b: any) => { this.onSnapshot = a; this.onEvent = b; return () => {}; };
   close = () => {};
 }

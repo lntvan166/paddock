@@ -19,7 +19,9 @@ class FakeClient implements CoreClientLike {
   hello = async () => ({ core: { id: "c", name: "c" }, features: [], framed: false, generation: 1, methods: [] }) as never;
   statusFails = false;
   machines: unknown[] = [];
+  listFails = false;
   request = async (method: string) => {
+    if (method === "terminal.list" && this.listFails) throw new Error("list refused");
     if (method === "terminal.list") return { hidden_finished: 0, machines: this.machines, terminals: [] } as never;
     if (method !== "server.status") throw new Error(`unexpected ${method}`);
     if (this.statusFails) throw new Error("status refused");
@@ -197,7 +199,7 @@ test("its records stay a faithful terminal list, and it remembers each document'
 
 test("a machine reached through paddock pipe is never listed, even under scope all", async () => {
   const c = new FakeClient();
-  c.machines = [{ name: "mac", host: "m", id: "i", state: "connected", target: "/usr/local/bin/paddock pipe https://mac.example-team.ts.net", temporary: true, via: true }];
+  c.machines = [{ name: "vps", host: "v", id: "v", state: "connected", target: "ssh://vps.example-team.ts.net", version: "1" }, { name: "mac", host: "m", id: "i", state: "connected", target: "/usr/local/bin/paddock pipe https://mac.example-team.ts.net", temporary: true, via: true }];
   const { store, sup } = setup([c]);
   sup.start(); await tick();
   c.onSnapshot({ channel: null, seq: 1, terminals: [term("t1"), term("mac/t7"), term("vps/t8")] });
@@ -205,5 +207,24 @@ test("a machine reached through paddock pipe is never listed, even under scope a
   c.onEvent({ seq: 2, terminal: "mac/t9", type: "created", machine: "mac", data: term("mac/t9") } as never);
   expect(store.has("hc.mac/t9")).toBe(false);
   expect([...sup.hiddenMachines()]).toEqual(["mac"]);
+  sup.stop();
+});
+
+test("a failed machine list hides unknown machines, then a later list publishes the non-relay ones", async () => {
+  const c = new FakeClient();
+  const relay = { name: "mac", host: "m", id: "i", state: "connected", target: "/usr/local/bin/paddock pipe https://mac.example-team.ts.net", temporary: true, via: true, version: "1" };
+  const vps = { name: "vps", host: "v", id: "v", state: "connected", target: "ssh://vps.example-team.ts.net", version: "1" };
+  c.machines = [relay, vps];
+  c.listFails = true;
+  const { store, sup } = setup([c]);
+  sup.start(); await tick();
+  c.onSnapshot({ channel: null, seq: 1, terminals: [term("t1"), term("mac/t7"), term("vps/t8")] });
+  await tick();
+  expect(ids(store)).toEqual(["hc.t1"]);
+  c.listFails = false;
+  // The next terminal seen on an unknown machine retries the list.
+  c.onEvent({ seq: 2, terminal: "mac/t9", type: "created", machine: "mac", data: term("mac/t9") } as never);
+  await tick();
+  expect(ids(store)).toEqual(["hc.t1", "hc.vps/t8"]);
   sup.stop();
 });

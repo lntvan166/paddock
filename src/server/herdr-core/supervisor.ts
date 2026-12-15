@@ -63,8 +63,9 @@ export class CoreSupervisor {
   private docVersions = new Map<string, number>();
   /** Machines reached through `paddock pipe`, from the latest `terminal.list`. */
   private hidden: ReadonlySet<string> = new Set();
-  /** Machine names the latest `terminal.list` named, or that were asked about. */
+  /** Machine names the latest successful `terminal.list` named. */
   private knownMachines = new Set<string>();
+  private refreshing = false;
   private eventAt: number | null = null;
   private generation: number | null = null;
   private version: string | null = null;
@@ -101,37 +102,46 @@ export class CoreSupervisor {
   }
 
   /**
-   * Re-read the machine list (`terminal.list`) for its relay machines. A
-   * failure keeps the last known set and is logged, never swallowed.
+   * Re-read the machine list (`terminal.list`) for its relay machines, then
+   * apply it to what is already known. One in flight at a time. On failure it
+   * logs and marks nothing known, so the next terminal seen on a machine not
+   * yet known asks again; until a list succeeds such terminals stay held back.
    */
-  private async refreshMachines(client: CoreClientLike): Promise<boolean> {
-    try {
-      const res = await client.request<CoreListResult>("terminal.list", {});
-      const machines = res.machines ?? [];
-      this.hidden = relayMachines(machines);
-      for (const m of machines) this.knownMachines.add(m.name);
-      return true;
-    } catch (e) {
-      console.info(`herdr-core: could not read the machine list (${(e as Error).message}); keeping the last known relay machines`);
-      return false;
-    }
+  private refreshMachines(): void {
+    const client = this.client;
+    if (this.refreshing || !client) return;
+    this.refreshing = true;
+    const id = this.attemptId;
+    void (async () => {
+      try {
+        const res = await client.request<CoreListResult>("terminal.list", {});
+        if (id !== this.attemptId) return;
+        const machines = res.machines ?? [];
+        this.hidden = relayMachines(machines);
+        this.knownMachines = new Set(machines.map((m) => m.name));
+        if (this.up) {
+          this.publish(this.o.store.replaceAll(this.agentsFrom([...this.records.values()]), this.now(), "core"));
+        }
+      } catch (e) {
+        console.info(`herdr-core: could not read the machine list (${(e as Error).message}); terminals on machines not yet known stay hidden`);
+      } finally {
+        this.refreshing = false;
+      }
+    })();
   }
 
   /**
-   * A terminal on a machine the last list did not name: ask once, then apply
-   * the result to what is already shown.
+   * Whether a terminal is shown. A terminal on a machine the last successful
+   * list did not name is held back (and a list is asked for): it might be
+   * another paddock's relay, which must never reach the store, even briefly.
    */
-  private learnMachine(address: string): void {
-    const name = machineOf(address);
-    const client = this.client;
-    if (name === null || this.knownMachines.has(name) || !client) return;
-    this.knownMachines.add(name);
-    const id = this.attemptId;
-    void this.refreshMachines(client).then((ok) => {
-      if (ok && id === this.attemptId && this.up) {
-        this.publish(this.o.store.replaceAll(this.agentsFrom([...this.records.values()]), this.now(), "core"));
-      }
-    });
+  private shown(scope: MachineScope, address: string, machine?: string | null): boolean {
+    const name = machine || machineOf(address);
+    if (name && !this.knownMachines.has(name)) {
+      this.refreshMachines();
+      return false;
+    }
+    return inScope(scope, address, machine, this.hidden);
   }
 
   /** The agents among `terms` that the current scope shows. */
@@ -140,7 +150,7 @@ export class CoreSupervisor {
     const prev = new Map(this.o.store.snapshot().filter((a) => a.origin === "core").map((a) => [a.agentId, a]));
     const agents: Agent[] = [];
     for (const t of terms) {
-      if (!inScope(scope, t.address, null, this.hidden)) continue;
+      if (!this.shown(scope, t.address)) continue;
       const a = toCoreAgent(t, this.o.store.hostId);
       if (!a) continue;
       // An agent already in the store keeps what the store knows of it.
@@ -246,10 +256,9 @@ export class CoreSupervisor {
         console.info(`herdr-core: version unknown (server.status failed: ${(e as Error).message})`);
       }
       if (id !== this.attemptId) { client.close(); return; }
-      // Before the snapshot lands, so its first pass already knows which
-      // machines are another paddock's relay.
-      await this.refreshMachines(client);
-      if (id !== this.attemptId) { client.close(); return; }
+      // Not awaited (a slow list must not stop connecting): terminals on a
+      // machine not yet known are held back until it answers.
+      this.refreshMachines();
       this.closeStream = await client.subscribe(
         (snap) => { if (id === this.attemptId) this.onSnapshot(snap); },
         (e) => { if (id === this.attemptId) this.onEvent(e); },
@@ -273,6 +282,8 @@ export class CoreSupervisor {
     this.detail = reason;
     this.up = false;
     this.records.clear();
+    this.hidden = new Set();
+    this.knownMachines = new Set();
     this.seq = -1;
     this.publish(this.o.store.removeOrigin("core"));
     this.settleFirst();
@@ -291,8 +302,7 @@ export class CoreSupervisor {
     const scope = this.applied;
     const agents: Agent[] = [];
     for (const t of s.terminals) {
-      this.learnMachine(t.address);
-      if (!inScope(scope, t.address, null, this.hidden)) continue;
+      if (!this.shown(scope, t.address)) continue;
       const a = toCoreAgent(t, this.o.store.hostId);
       if (a) agents.push(a);
     }
@@ -349,8 +359,7 @@ export class CoreSupervisor {
 
     // Recorded above either way, so a later change of scope can show it; but
     // out of scope it never becomes an agent.
-    this.learnMachine(term);
-    if (!inScope(this.applied, term, e.machine, this.hidden)) return;
+    if (!this.shown(this.applied, term, e.machine)) return;
 
     const next = applyCoreEvent(prev, ev, record, { hostId: store.hostId, now: this.now() });
     if (!next) {
