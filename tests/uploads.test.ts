@@ -1,9 +1,16 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
+  MAX_IMAGE_BYTES,
+  MAX_PDF_BYTES,
   MAX_UPLOAD_BYTES,
   MIN_KEEP_MS,
   planPrune,
+  saveUpload,
   sniffImageType,
+  sniffUploadType,
   uploadName,
   type StoredUpload,
 } from "@server/uploads/store";
@@ -47,6 +54,105 @@ test("anything that is not an image is refused", () => {
   expect(sniffImageType(new Uint8Array([0x89, 0x50, 0x4e]))).toBeNull();
 });
 
+// ---- PDFs ------------------------------------------------------------------
+//
+// Claude Code reads a PDF from an absolute path, so a PDF is the one non-image
+// type accepted. Sniffed the same way: `%PDF-` somewhere in the first 1024
+// bytes, which is where the spec allows the header to sit behind junk.
+
+const PDF_HEAD = [..."%PDF-1.7"].map((c) => c.charCodeAt(0));
+const PNG_SIG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+test("a PDF whose header is at the start is a pdf", () => {
+  expect(sniffUploadType(ascii("%PDF-1.7"))).toBe("pdf");
+});
+
+test("a PDF header behind junk, still inside the first 1024 bytes, is a pdf", () => {
+  const junk = new Array(500).fill(0x20);
+  expect(sniffUploadType(new Uint8Array([...junk, ...PDF_HEAD, ...new Array(32).fill(0)]))).toBe("pdf");
+  // The last offset the header may start at.
+  expect(sniffUploadType(new Uint8Array([...new Array(1023).fill(0x20), ...PDF_HEAD]))).toBe("pdf");
+});
+
+test("a PDF header past the first 1024 bytes, or absent, is refused", () => {
+  expect(sniffUploadType(new Uint8Array([...new Array(1024).fill(0x20), ...PDF_HEAD]))).toBeNull();
+  expect(sniffUploadType(ascii("%PDF"))).toBeNull();
+  expect(sniffUploadType(ascii("#!/bin/sh\\necho hi"))).toBeNull();
+  expect(sniffUploadType(new Uint8Array([]))).toBeNull();
+});
+
+test("the images are still what they were, and a PDF is not an image", () => {
+  expect(sniffUploadType(bytes(...PNG_SIG))).toBe("png");
+  expect(sniffUploadType(bytes(0xff, 0xd8, 0xff, 0xe0))).toBe("jpg");
+  expect(sniffImageType(ascii("%PDF-1.7"))).toBeNull();
+});
+
+test("a PNG is a png even when it carries a PDF header further in", () => {
+  // What a `.pdf`-named PNG looks like from here: there is no name, only bytes.
+  expect(sniffUploadType(new Uint8Array([...PNG_SIG, ...PDF_HEAD, ...new Array(32).fill(0)]))).toBe("png");
+});
+
+// ---- saving, and the limit per type -----------------------------------------
+
+async function inTemp<T>(fn: (dir: string) => Promise<T>): Promise<T> {
+  const dir = await mkdtemp(join(tmpdir(), "paddock-uploads-"));
+  try {
+    return await fn(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+const sized = (head: number[], size: number) => {
+  const b = new Uint8Array(size);
+  b.set(head);
+  return b;
+};
+
+test("a PDF is saved with a .pdf name", async () => {
+  await inTemp(async (dir) => {
+    const saved = await saveUpload(dir, ascii("%PDF-1.4"), NOW);
+    if ("refused" in saved) throw new Error(saved.refused);
+    expect(saved.type).toBe("pdf");
+    expect(saved.name).toMatch(/\.pdf$/);
+    expect(await readdir(join(dir, "uploads"))).toEqual([saved.name]);
+  });
+});
+
+test("a PDF may be larger than an image may", async () => {
+  await inTemp(async (dir) => {
+    const pdf = await saveUpload(dir, sized(PDF_HEAD, MAX_IMAGE_BYTES + 1), NOW);
+    expect("refused" in pdf).toBe(false);
+  });
+});
+
+test("an image past the image limit is refused, naming what is accepted", async () => {
+  await inTemp(async (dir) => {
+    const png = await saveUpload(dir, sized(PNG_SIG, MAX_IMAGE_BYTES + 1), NOW);
+    expect("refused" in png && png.refused).toContain("12 MB");
+  });
+});
+
+test("a PDF past the PDF limit is refused, naming the limit", async () => {
+  await inTemp(async (dir) => {
+    const pdf = await saveUpload(dir, sized(PDF_HEAD, MAX_PDF_BYTES + 1), NOW);
+    expect("refused" in pdf && pdf.refused).toContain("32 MB");
+  });
+});
+
+test("an unknown type is refused, and the refusal says a PDF would do", async () => {
+  await inTemp(async (dir) => {
+    const res = await saveUpload(dir, ascii("#!/bin/sh"), NOW);
+    expect("refused" in res && res.refused).toContain("PDF");
+    expect("refused" in res && res.refused).toContain("PNG");
+  });
+});
+
+test("the directory holds several PDFs before any is pruned", () => {
+  expect(MAX_PDF_BYTES).toBe(32 * 1024 * 1024);
+  expect(MAX_UPLOAD_BYTES).toBeGreaterThanOrEqual(200 * 1024 * 1024);
+});
+
 // ---- the name -------------------------------------------------------------
 
 test("the name is date-prefixed, random-suffixed, and takes the sniffed type", () => {
@@ -84,11 +190,11 @@ test("files past the age bound go", () => {
 });
 
 test("past the byte bound, the oldest go first", () => {
-  // 40 MB each: three exceed the 100 MB cap, dropping ONE brings it to 80 and
+  // 80 MB each: three exceed the 200 MB cap, dropping ONE brings it to 160 and
   // the sweep stops. Sized so the assertion is about ordering, not arithmetic —
   // an earlier fixture used half-the-cap-plus-one and evicted two, which said
   // nothing about which went first.
-  const big = 40 * 1024 * 1024;
+  const big = 80 * 1024 * 1024;
   const plan = planPrune(
     [
       file("newest.png", 2 * 3_600_000, big),

@@ -614,10 +614,13 @@ Measured on a live Claude Code through herdr-core 0.1.22:
 
 What paddock does with it:
 
-- **Images go to the agent's machine.** `/image` saves the upload (which
-  checks it is an image), then, for an app agent, `terminal.put`s it and
-  returns THAT path. A failed put to another machine fails; on this machine
-  the local copy is still a path the agent can open, so it is kept and said.
+- **Attachments go to the agent's machine.** `/image` saves the upload (which
+  checks it is an image or a PDF), then, for an app agent, `terminal.put`s it
+  and returns THAT path — for a mirror agent, beside the remote terminal it
+  mirrors. A failed put to another machine fails; on this machine the local
+  copy is still a path the agent can open, so it is kept and said. A PDF over
+  the core's 8 MB per put therefore reaches a local app agent (local copy) but
+  not a remote or mirrored one.
 - **The reply field holds `[Image #N]` at the caret**, Claude Code's own
   label, never a path. The server delivers a reply with images as parts: the
   words, each image path pasted alone where its token was, then the last

@@ -308,3 +308,33 @@ test("the phone frame is demo-only, and reaches no bundle an operator runs", asy
       .not.toContain("data-demo-frame");
   }
 });
+
+test("the browser demo takes an attachment as the real route does, writing nothing", async () => {
+  // Simulated like a reply is: a synthetic path, so the chip and the send can
+  // be seen. An app agent still refuses, as every app write in the demo does.
+  const savedFetch = globalThis.fetch;
+  const savedWebSocket = (globalThis as { WebSocket?: unknown }).WebSocket;
+  try {
+    installDemoBackend();
+    const post = (id: string, file: Blob) =>
+      fetch(`/api/agents/${encodeURIComponent(id)}/image`, { method: "POST", headers: { "content-type": file.type }, body: file });
+
+    const pdf = await (await post("d6:p1", new Blob(["%PDF-1.7"], { type: "application/pdf" }))).json();
+    expect(pdf.ok).toBe(true);
+    expect(pdf.name).toMatch(/\.pdf$/);
+    expect(pdf.path.endsWith(pdf.name)).toBe(true);
+
+    const png = await (await post("d6:p1", new Blob([new Uint8Array([0x89, 0x50])], { type: "image/png" }))).json();
+    expect(png.name).toMatch(/\.png$/);
+
+    const text = await post("d6:p1", new Blob(["hi"], { type: "text/plain" }));
+    expect(text.status).toBe(400);
+    expect((await text.json()).detail).toContain("PDF");
+
+    const app = await post(DEMO_BLOCKED_APP_AGENT_ID, new Blob(["%PDF-1.7"], { type: "application/pdf" }));
+    expect(app.status).toBe(409);
+  } finally {
+    globalThis.fetch = savedFetch;
+    (globalThis as { WebSocket?: unknown }).WebSocket = savedWebSocket;
+  }
+});

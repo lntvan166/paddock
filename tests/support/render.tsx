@@ -94,7 +94,7 @@ export function textsOf(el: HTMLElement, selector: string): string[] {
  * a stub that resolves parsed objects would skip exactly the branch that once
  * resolved a non-2xx body as if it were a screen.
  */
-export function stubFetch(routes: Record<string, () => unknown>) {
+export function stubFetch(routes: Record<string, (init?: RequestInit) => unknown>) {
   const calls: { url: string; body: unknown }[] = [];
   const fn = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = String(input);
@@ -102,7 +102,7 @@ export function stubFetch(routes: Record<string, () => unknown>) {
     try { body = init?.body ? JSON.parse(String(init.body)) : undefined; } catch { /* not JSON */ }
     calls.push({ url, body });
     const key = Object.keys(routes).find((k) => url.includes(k));
-    const payload = key ? routes[key]!() : { ok: false, detail: `no stub for ${url}` };
+    const payload = key ? routes[key]!(init) : { ok: false, detail: `no stub for ${url}` };
     return new Response(JSON.stringify(payload), {
       status: key ? 200 : 500,
       headers: { "content-type": "application/json" },

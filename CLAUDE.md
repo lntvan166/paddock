@@ -57,7 +57,7 @@ single most important rule in this file.
     README's blocked screenshot reproducible instead of a race.
 
   - **Two screens `--demo` cannot render, by design.** `src/server/index.ts`
-    sets `readCommands`, `saveImage` and `files` to `undefined` in demo mode
+    sets `readCommands`, `saveUpload` and `files` to `undefined` in demo mode
     on purpose: reading the operator's real `.claude` would put their actual
     project's commands into a screenshot — the fixture leak this file warns
     about — and a demo must never serve a real file off their disk. So the

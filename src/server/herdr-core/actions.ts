@@ -32,7 +32,7 @@ import {
 import { OPEN_HERDR_TO_RENAME, type AppSocket } from "./app-socket";
 import type { CoreClient } from "./socket";
 import { LiveScreens } from "./live-screen";
-import { inScope, relayMachines, toHarness } from "./adapter";
+import { inScope, isRemoteTerminal, mirrorOf, relayMachines, toHarness } from "./adapter";
 import { claudeBoxText, claudeInputVisible, claudeLoginCodeField, claudeLoginCodeText, countImageChips, readClaudeDraft, sameDraft } from "@shared/draft";
 import { inlinePaths, replyParts } from "@shared/image-tokens";
 
@@ -281,6 +281,30 @@ export function createCoreActions(
   function rawCoreId(id: string): string {
     const raw = baseRawCoreId(id);
     if (!inScope(scope(), raw, null, hidden())) throw new Unsupported(NOT_ON_THIS_MACHINE);
+    return raw;
+  }
+
+  /**
+   * Where `terminal.put` may write for `id`: whatever `rawCoreId` allows, and
+   * ONE exception — a remote terminal that a live tab on THIS machine is
+   * attached to (`paddock attach mac/t7`, see `mirrorOf`). That agent is shown
+   * to the operator as the local tab, so scope and relay-hiding, which keep
+   * the remote terminal out of the list, must not keep its files from it.
+   *
+   * Narrow by construction: only `terminal.put` asks, only for the exact
+   * address a local tab's argv names, and only while that tab is live. Keys,
+   * reads and every other call still go through `rawCoreId` and stay refused.
+   */
+  async function putAddress(id: string): Promise<string> {
+    const raw = baseRawCoreId(id);
+    if (inScope(scope(), raw, null, hidden())) return raw;
+    const res = await call<CoreListResult>("terminal.list", {});
+    const mirrored = res.terminals.some((t) => {
+      if (t.state !== "live" || isRemoteTerminal(t.address)) return false;
+      const m = mirrorOf(t.argv);
+      return m !== null && `${m.machine}/${m.terminal}` === raw;
+    });
+    if (!mirrored) throw new Unsupported(NOT_ON_THIS_MACHINE);
     return raw;
   }
 
@@ -597,10 +621,10 @@ export function createCoreActions(
 
     async putImage(target, name, bytes) {
       if (bytes.length > MAX_PUT_BYTES) {
-        throw new Unsupported(`images sent to an app agent are limited to ${MAX_PUT_BYTES / (1024 * 1024)} MB`);
+        throw new Unsupported(`files sent to an app agent are limited to ${MAX_PUT_BYTES / (1024 * 1024)} MB`);
       }
       const c = client();
-      const params = { terminal: rawCoreId(target), name, data: Buffer.from(bytes).toString("base64") };
+      const params = { terminal: await putAddress(target), name, data: Buffer.from(bytes).toString("base64") };
       // Its own connection, like `send`: a put to another machine can take
       // seconds, and the shared connection serves one call at a time.
       const res = c.requestAlone

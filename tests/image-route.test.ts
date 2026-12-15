@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createApp } from "@server/routes";
 import { AgentStore } from "@server/state/store";
 import { Hub } from "@server/ws/hub";
-import type { SavedImage } from "@server/uploads/store";
+import { MAX_IMAGE_BYTES, type SavedUpload } from "@server/uploads/store";
 import type { Agent } from "@shared/types";
 
 const NOW = 1_700_000_000_000;
@@ -18,7 +18,7 @@ function agent(over: Partial<Agent> = {}): Agent {
   };
 }
 
-function harness(save?: (bytes: Uint8Array) => Promise<SavedImage | { refused: string }>) {
+function harness(save?: (bytes: Uint8Array) => Promise<SavedUpload | { refused: string }>) {
   const store = new AgentStore("dev-box");
   store.replaceAll([agent()], NOW, "herdr");
   const seen: number[] = [];
@@ -26,14 +26,14 @@ function harness(save?: (bytes: Uint8Array) => Promise<SavedImage | { refused: s
     store,
     hub: new Hub(),
     health: () => ({}) as never,
-    saveImage: save
+    saveUpload: save
       ? async (b) => { seen.push(b.byteLength); return save(b); }
       : undefined,
   });
   return { app, seen };
 }
 
-const stored: SavedImage = {
+const stored: SavedUpload = {
   path: "/srv/config/uploads/2026-08-27-a3f9c1e8.png",
   name: "2026-08-27-a3f9c1e8.png",
   type: "png",
@@ -89,6 +89,7 @@ test("an oversized upload is refused before the body is read", async () => {
   const { app, seen } = harness(async () => stored);
 
   const res = await post(app, PNG, { "content-length": String(50 * 1024 * 1024) });
+  expect((await res.clone().json()).detail, "the refusal says what IS accepted").toContain("PDF");
 
   expect(res.status).toBe(413);
   expect(seen, "the writer never saw it").toEqual([]);
@@ -116,7 +117,7 @@ function coreHarness(put: (target: string, name: string, bytes: Uint8Array) => P
     store,
     hub: new Hub(),
     health: () => ({}) as never,
-    saveImage: async () => stored,
+    saveUpload: async () => stored,
     actions: { async putImage(t: string, n: string, b: Uint8Array) { puts.push(`${t}:${n}:${b.length}`); return put(t, n, b); } } as never,
   });
   // Encoded as the client encodes it: a remote id carries a `/`.
@@ -136,11 +137,84 @@ test("a failed put to ANOTHER machine fails, rather than return a path that mach
   const res = await h.send("hc.build-box/t9");
   const body = await res.json();
   expect(body.ok).toBe(false);
-  expect(body.detail).toContain("could not send the image to that machine");
+  expect(body.detail).toContain("could not send the file to that machine");
 });
 
 test("a failed put on THIS machine keeps paddock's own copy, which the agent can open", async () => {
   const h = coreHarness(async () => { throw new Error("core restarting"); });
   const res = await h.send("hc.t7");
   expect(await res.json()).toEqual({ ok: true, path: stored.path, name: stored.name });
+});
+
+// ---- PDFs ------------------------------------------------------------------
+
+const PDF = new Uint8Array([..."%PDF-1.7\n"].map((c) => c.charCodeAt(0)));
+const storedPdf: SavedUpload = {
+  path: "/srv/config/uploads/2026-08-27-b4e0d2f9.pdf",
+  name: "2026-08-27-b4e0d2f9.pdf",
+  type: "pdf",
+};
+
+test("a PDF is stored, and its path is what comes back", async () => {
+  const { app, seen } = harness(async () => storedPdf);
+  const res = await post(app, PDF, { "content-type": "application/pdf" });
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual({ ok: true, path: storedPdf.path, name: storedPdf.name });
+  expect(seen).toEqual([PDF.byteLength]);
+});
+
+test("a PDF larger than an image may be is not refused before it is read", async () => {
+  // The declared-length guard cannot know the type, so it allows the largest
+  // type's bound and leaves the per-type check to the writer.
+  const { app, seen } = harness(async () => storedPdf);
+  const res = await post(app, PDF, { "content-length": String(MAX_IMAGE_BYTES + 1) });
+  expect(res.status).not.toBe(413);
+  expect(seen).toEqual([PDF.byteLength]);
+});
+
+test("/file is the same route under the name that fits a PDF", async () => {
+  const { app } = harness(async () => storedPdf);
+  const res = await app.request("/api/agents/w1:p1/file", { method: "POST", body: PDF });
+  expect(await res.json()).toEqual({ ok: true, path: storedPdf.path, name: storedPdf.name });
+});
+
+// ---- mirror agents -----------------------------------------------------------
+//
+// A mirror is a tab on THIS machine running `paddock attach mac/t7`: the agent
+// is on `mac`, so a file put beside the local tab would be a path `mac` cannot
+// open. It goes beside the remote terminal instead.
+
+function mirrorHarness(put: (target: string, name: string, bytes: Uint8Array) => Promise<string>) {
+  const store = new AgentStore("dev-box");
+  store.replaceAll([
+    agent({ agentId: "hc.t3", origin: "core", name: "api-refactor", mirrorOf: { machine: "mac", terminal: "t7" } }),
+  ], NOW, "core");
+  const puts: string[] = [];
+  const app = createApp({
+    store,
+    hub: new Hub(),
+    health: () => ({}) as never,
+    saveUpload: async () => storedPdf,
+    actions: { async putImage(t: string, n: string, b: Uint8Array) { puts.push(`${t}:${n}:${b.length}`); return put(t, n, b); } } as never,
+  });
+  const send = () => app.request(`/api/agents/hc.t3/image`, { method: "POST", body: PDF });
+  return { send, puts };
+}
+
+test("a mirror agent's file is put beside the REMOTE terminal, and that path comes back", async () => {
+  const there = "/remote/state/herdr-core/default/files/t7/x.pdf";
+  const h = mirrorHarness(async () => there);
+  const res = await h.send();
+  expect(await res.json()).toEqual({ ok: true, path: there, name: storedPdf.name });
+  expect(h.puts).toEqual([`hc.mac/t7:${storedPdf.name}:${PDF.length}`]);
+});
+
+test("a failed put for a mirror agent fails, rather than return a local path", async () => {
+  const h = mirrorHarness(async () => { throw new Error("line lost"); });
+  const res = await h.send();
+  const body = await res.json();
+  expect(res.status).toBeGreaterThanOrEqual(400);
+  expect(body.ok).toBe(false);
+  expect(body.detail).toContain("could not send the file to that machine");
+  expect(body.path).toBeUndefined();
 });

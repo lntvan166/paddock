@@ -68,6 +68,17 @@ export function KeyIcon({ className }: IconProps) {
   );
 }
 
+/** An attached file that is not an image (a PDF), on its chip where an image
+ *  shows a thumbnail: a page with its corner folded. */
+export function FileIcon({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z" />
+      <path d="M14 3v5h5M9 13h6M9 17h6" />
+    </Svg>
+  );
+}
+
 /** The attach control, left of the reply field. A frame with a sun and a hill:
  *  the same shape every messaging app uses for "a picture goes here". */
 export function ImageIcon({ className }: IconProps) {

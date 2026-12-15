@@ -17,7 +17,7 @@ import {
 import { connectWithWait, mayRunWithoutHerdr, resolveWaitMs } from "@server/herdr/await-start";
 import { readAgentCommands } from "@server/commands/read";
 import { claudeHomes } from "@server/journal/files";
-import { saveImage } from "@server/uploads/store";
+import { saveUpload } from "@server/uploads/store";
 import { createFileStore } from "@server/files/store";
 import { createActions, resolveReadLines, type HerdrActions } from "@server/herdr/actions";
 import { LiveScreens } from "@server/herdr-core/live-screen";
@@ -1404,9 +1404,9 @@ const appDeps = {
   // Omitted in DEMO for the same reason `readCommands` is, but with a sharper
   // edge: a demo that accepted an upload and dropped it would LOOK like it
   // worked. Absent, the route says "not configured" and means it.
-  saveImage: DEMO
+  saveUpload: DEMO
     ? undefined
-    : (bytes: Uint8Array) => saveImage(CONFIG_DIR, bytes, Date.now()),
+    : (bytes: Uint8Array) => saveUpload(CONFIG_DIR, bytes, Date.now()),
   // Omitted in DEMO for the reason the two above are, and more sharply: a demo
   // must never serve a real file off the operator's disk, and README
   // screenshots are taken in this mode.

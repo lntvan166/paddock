@@ -551,3 +551,73 @@ test("the prompt parsers get the mirror's screen, colours kept: the current ques
   expect(calls.filter((c) => c.method === "terminal.read")).toHaveLength(0);
   screens.closeAll();
 });
+
+// ---- putting a file for a MIRROR agent ---------------------------------------
+//
+// A mirror is a tab on this machine running `paddock attach mac/t7`. The file
+// must land beside `mac/t7`, which scope (`local`) or relay-hiding (`mac` is
+// reached through `paddock pipe`) would otherwise refuse. The one exception is
+// that exact address, while a live local tab is attached to it — never a
+// general way to write to any remote terminal.
+
+function scoped(terminals: unknown[], opts: { scope?: "local" | "all"; hidden?: string[] } = {}) {
+  const core = fakeCore((m, p) => {
+    if (m === "terminal.list") return { hidden_finished: 0, machines: [], terminals };
+    if (m === "terminal.put") return { path: `/remote/files/${p.terminal}/${p.name}` };
+    return {};
+  });
+  const a = createCoreActions(() => core.client, fakeApp(false).app, {
+    sleep: async () => {},
+    scope: () => opts.scope ?? "all",
+    hidden: () => new Set(opts.hidden ?? []),
+  });
+  return { a, calls: core.calls };
+}
+
+const mirrorTab = terminal({ address: "t3", argv: ["paddock", "attach", "mac/t7"] });
+
+test("a put to a remote terminal a local tab mirrors is allowed under `local`", async () => {
+  const { a, calls } = scoped([mirrorTab], { scope: "local" });
+  const path = await a.putImage("hc.mac/t7", "x.pdf", new Uint8Array([1, 2]));
+  expect(path).toBe("/remote/files/mac/t7/x.pdf");
+  expect(calls.filter((c) => c.method === "terminal.put").map((c) => c.params.terminal)).toEqual(["mac/t7"]);
+});
+
+test("a put to a mirrored terminal on a RELAY machine is allowed", async () => {
+  const { a, calls } = scoped([mirrorTab], { hidden: ["mac"] });
+  await a.putImage("hc.mac/t7", "x.pdf", new Uint8Array([1]));
+  expect(calls.some((c) => c.method === "terminal.put" && c.params.terminal === "mac/t7")).toBe(true);
+});
+
+test("a put to a remote terminal NO local tab mirrors is still refused", async () => {
+  for (const tabs of [
+    [],
+    // Another terminal on the same machine.
+    [terminal({ address: "t3", argv: ["paddock", "attach", "mac/t8"] })],
+    // A tab that has ended.
+    [{ ...mirrorTab, state: "exited" }],
+    // A REMOTE terminal attached back to it is not this machine's tab.
+    [terminal({ address: "box/t1", argv: ["hc", "attach", "mac/t7"] })],
+  ]) {
+    const { a, calls } = scoped(tabs, { scope: "local" });
+    let refused: unknown = null;
+    try { await a.putImage("hc.mac/t7", "x.pdf", new Uint8Array([1])); } catch (err) { refused = err; }
+    expect(refused).toBeInstanceOf(Unsupported);
+    expect(calls.some((c) => c.method === "terminal.put")).toBe(false);
+  }
+});
+
+test("the mirror exception reaches only `terminal.put`, not keys", async () => {
+  const { a, calls } = scoped([mirrorTab], { scope: "local" });
+  let refused: unknown = null;
+  try { await a.sendNavKey("hc.mac/t7", "enter"); } catch (err) { refused = err; }
+  expect(refused).toBeInstanceOf(Unsupported);
+  expect(calls.some((c) => c.method === "terminal.keys")).toBe(false);
+});
+
+test("a put past herdr-core's own cap says files, not images", async () => {
+  const { a } = scoped([]);
+  let message = "";
+  try { await a.putImage("hc.t7", "x.pdf", new Uint8Array(8 * 1024 * 1024 + 1)); } catch (err) { message = String(err); }
+  expect(message).toContain("files sent to an app agent are limited to 8 MB");
+});

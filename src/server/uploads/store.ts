@@ -2,7 +2,9 @@ import { readdir, stat, unlink, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
 /**
- * Images the operator attaches from their phone, on their way to an agent.
+ * Files the operator attaches from their phone, on their way to an agent:
+ * the four image types a harness can read, and PDFs, which Claude Code reads
+ * from an absolute path.
  *
  * THIS IS PADDOCK'S ONLY ROUTE THAT WRITES ARBITRARY BYTES TO DISK, which is
  * why every decision here is a refusal rather than a default:
@@ -21,11 +23,19 @@ import { join } from "node:path";
  * - **Every write prunes.** See `planPrune`.
  */
 
-/** The most one upload may be. A phone photo is 2–5 MB; this is generous. */
+/** The most one image may be. A phone photo is 2–5 MB; this is generous. */
 export const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 
-/** How much the directory may hold before the oldest are dropped. */
-export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+/**
+ * The most one PDF may be. A course reader or a scanned report runs to tens of
+ * megabytes where a photo does not, so it gets its own, larger bound. It is
+ * also the bound the route checks the DECLARED length against, because the
+ * type is not known until the bytes are read.
+ */
+export const MAX_PDF_BYTES = 32 * 1024 * 1024;
+
+/** How much the directory may hold before the oldest are dropped: several PDFs. */
+export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
 
 /** How long a file is kept regardless of the byte bound. */
 export const MIN_KEEP_MS = 60 * 60 * 1000;
@@ -33,8 +43,16 @@ export const MIN_KEEP_MS = 60 * 60 * 1000;
 /** How long a file is kept at all. */
 export const MAX_AGE_MS = 7 * 86_400_000;
 
-/** The types a harness can actually open. See `sniffImageType`. */
+/** The image types a harness can actually open. See `sniffImageType`. */
 export type ImageType = "png" | "jpg" | "gif" | "webp";
+
+/** Everything this store accepts. See `sniffUploadType`. */
+export type UploadType = ImageType | "pdf";
+
+/** What a refusal names as acceptable, so every refusal says the same. */
+const ACCEPTED = "a PNG, JPEG, GIF or WebP image, or a PDF";
+
+const MB = 1024 * 1024;
 
 export interface StoredUpload {
   name: string;
@@ -68,6 +86,34 @@ export function sniffImageType(bytes: Uint8Array): ImageType | null {
   return null;
 }
 
+/** How far into the file a PDF header may start (offsets 0..1023). */
+const PDF_HEADER_WITHIN = 1024;
+const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d]; // "%PDF-"
+
+/**
+ * What the bytes actually are, images and PDFs, or null to refuse them.
+ *
+ * An image signature at offset 0 wins: it is the stronger claim, and a file
+ * that starts as a PNG is opened as one whatever it carries further in. A PDF
+ * header may sit behind leading junk — the spec allows it, and some producers
+ * write it — so `%PDF-` is looked for at any offset up to 1023, and no further:
+ * a header found a megabyte in says nothing about the file.
+ */
+export function sniffUploadType(bytes: Uint8Array): UploadType | null {
+  const image = sniffImageType(bytes);
+  if (image) return image;
+  const last = Math.min(PDF_HEADER_WITHIN - 1, bytes.length - PDF_MAGIC.length);
+  for (let at = 0; at <= last; at++) {
+    if (PDF_MAGIC.every((v, i) => bytes[at + i] === v)) return "pdf";
+  }
+  return null;
+}
+
+/** The most one upload of `type` may be. */
+export function maxBytesFor(type: UploadType): number {
+  return type === "pdf" ? MAX_PDF_BYTES : MAX_IMAGE_BYTES;
+}
+
 /**
  * The filename, generated here.
  *
@@ -76,7 +122,7 @@ export function sniffImageType(bytes: Uint8Array): ImageType | null {
  * the SNIFFED type, so the name cannot disagree with the contents.
  */
 export function uploadName(
-  type: ImageType,
+  type: UploadType,
   at: number,
   random: () => number = Math.random,
 ): string {
@@ -189,35 +235,35 @@ export async function pruneUploads(dir: string, now: number): Promise<string[]> 
   return removed;
 }
 
-export interface SavedImage {
+export interface SavedUpload {
   /** Absolute path, which is what the agent is told to open. */
   path: string;
   name: string;
-  type: ImageType;
+  type: UploadType;
 }
 
 /**
- * Write one image, then prune.
+ * Write one upload, then prune.
  *
  * Pruning AFTER the write, and attached to it rather than to a timer: the
  * directory only grows when this runs, so this is the moment growth happens —
  * and it reports into a log the operator is already reading, where a background
  * sweep would fail at three in the morning unseen.
  */
-export async function saveImage(
+export async function saveUpload(
   configDir: string,
   bytes: Uint8Array,
   now: number,
-): Promise<SavedImage | { refused: string }> {
+): Promise<SavedUpload | { refused: string }> {
   if (bytes.byteLength === 0) return { refused: "that file is empty" };
-  if (bytes.byteLength > MAX_IMAGE_BYTES) {
-    return { refused: `images are limited to ${Math.floor(MAX_IMAGE_BYTES / (1024 * 1024))} MB` };
-  }
+  // The largest bound first, before reading a byte of it as anything.
+  if (bytes.byteLength > MAX_PDF_BYTES) return { refused: uploadLimits() };
 
-  const type = sniffImageType(bytes);
+  const type = sniffUploadType(bytes);
   if (!type) {
-    return { refused: "that is not a PNG, JPEG, GIF or WebP — those are what an agent can read" };
+    return { refused: `that is not ${ACCEPTED} — those are what an agent can read` };
   }
+  if (bytes.byteLength > maxBytesFor(type)) return { refused: uploadLimits() };
 
   const dir = uploadDir(configDir);
   await mkdir(dir, { recursive: true });
@@ -227,4 +273,9 @@ export async function saveImage(
 
   await pruneUploads(dir, now);
   return { path, name, type };
+}
+
+/** The one sentence every size refusal gives: what is accepted, and how big. */
+export function uploadLimits(): string {
+  return `attachments are PNG, JPEG, GIF or WebP images up to ${MAX_IMAGE_BYTES / MB} MB, or PDFs up to ${MAX_PDF_BYTES / MB} MB`;
 }

@@ -20,7 +20,7 @@ afterEach(async () => {
 const screenOf = (lines: string[]) => ({ lines, source: "visible", digest: digestOf(lines) });
 const UPLOADED = { ok: true, path: "/srv/config/uploads/2026-08-27-a3f9c1e8.png", name: "2026-08-27-a3f9c1e8.png" };
 
-async function mount(routes: Record<string, () => unknown> = {}) {
+async function mount(routes: Record<string, (init?: RequestInit) => unknown> = {}) {
   const { fn, calls } = stubFetch({
     "/output": () => screenOf(["$ ready"]),
     "/commands": () => ({ ok: true, commands: [] }),
@@ -317,4 +317,112 @@ test("leaving the agent releases any thumbnail still held", async () => {
     URL.createObjectURL = realCreate;
     URL.revokeObjectURL = realRevoke;
   }
+});
+
+// ---- PDFs ------------------------------------------------------------------
+//
+// Claude Code reads a PDF from an absolute path. It is not an image: pasting
+// its path makes no `[Image #N]` chip in Claude Code, so a PDF gets NO token in
+// the field and does not travel in `images` (where the server would wait for a
+// chip that never comes). Its path goes into the words instead.
+
+const PDF_UPLOADED = { ok: true, path: "/srv/config/uploads/2026-08-27-b4e0d2f9.pdf", name: "2026-08-27-b4e0d2f9.pdf" };
+const pdf = (name: string) =>
+  new File([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d])], name, { type: "application/pdf" });
+
+/** Answers `/image` by what was posted: a PDF's path for a PDF. */
+const byType = () => ({
+  "/image": (init?: RequestInit) =>
+    (init?.headers as Record<string, string> | undefined)?.["content-type"] === "application/pdf" ? PDF_UPLOADED : UPLOADED,
+});
+
+test("the picker offers PDFs as well as the four image types", async () => {
+  const { host } = await mount();
+  const accept = host.querySelector<HTMLInputElement>("#term-attach-input")?.accept.split(",") ?? [];
+  expect(accept.sort()).toEqual(["application/pdf", "image/gif", "image/jpeg", "image/png", "image/webp"]);
+  expect(host.querySelector(".term-attach")?.getAttribute("aria-label")).toBe("Attach a file");
+});
+
+test("a PDF chip shows a file glyph and its name, not an image preview", async () => {
+  const { host } = await mount(byType());
+  await choose(host, pdf("course-notes.pdf"));
+
+  const chip = host.querySelector(".term-att");
+  expect(chip?.querySelector(".term-att-file svg"), "a file glyph").not.toBeNull();
+  expect(chip?.querySelector("img"), "no thumbnail").toBeNull();
+  expect(textsOf(host, ".term-att-name")).toEqual(["course-notes.pdf"]);
+  expect(host.querySelector<HTMLTextAreaElement>("#term-reply-input")!.value, "no image token").toBe("");
+});
+
+test("a PDF's path goes to the agent in the words, not as an image", async () => {
+  // A used screen: words already typed, the caret moved, then the PDF.
+  const { host, calls } = await mount(byType());
+  const field = host.querySelector<HTMLTextAreaElement>("#term-reply-input")!;
+  await typeInto(field, "summarise chapter 2");
+  field.setSelectionRange(3, 3);
+  await choose(host, pdf("course-notes.pdf"));
+  expect(field.value, "the words are untouched").toBe("summarise chapter 2");
+
+  await click(host.querySelector(".term-reply button[type=submit]"));
+
+  const sent = calls.find((c) => c.url.includes("/text"))?.body as { text: string; images?: string[] };
+  expect(sent).toEqual({ text: `${PDF_UPLOADED.path} summarise chapter 2` });
+});
+
+test("a PDF alone is a message: its path", async () => {
+  const { host, calls } = await mount(byType());
+  await choose(host, pdf("report.pdf"));
+
+  await click(host.querySelector(".term-reply button[type=submit]"));
+
+  const sent = calls.find((c) => c.url.includes("/text"))?.body as { text: string };
+  expect(sent).toEqual({ text: PDF_UPLOADED.path });
+});
+
+test("beside images, a PDF takes no number and removing it leaves their tokens alone", async () => {
+  const { host, calls } = await mount(byType());
+  await choose(host, png("a.png"));
+  await choose(host, pdf("report.pdf"));
+  await choose(host, png("b.png"));
+  const field = host.querySelector<HTMLTextAreaElement>("#term-reply-input")!;
+  expect(field.value).toBe("[Image #1] [Image #2] ");
+  expect(textsOf(host, ".term-att-name")).toEqual(["#1 a.png", "report.pdf", "#2 b.png"]);
+
+  await click(host.querySelector(`[aria-label="Remove report.pdf"]`));
+  expect(field.value).toBe("[Image #1] [Image #2] ");
+  expect(textsOf(host, ".term-att-name")).toEqual(["#1 a.png", "#2 b.png"]);
+
+  // And with it back, removing the FIRST image counts the second down past it.
+  await choose(host, pdf("report.pdf"));
+  await click(host.querySelector(`[aria-label="Remove a.png"]`));
+  expect(field.value).toBe("[Image #1] ");
+  expect(textsOf(host, ".term-att-name")).toEqual(["#1 b.png", "report.pdf"]);
+
+  await click(host.querySelector(".term-reply button[type=submit]"));
+  const sent = calls.find((c) => c.url.includes("/text"))?.body as { text: string; images: string[] };
+  expect(sent).toEqual({ text: `${PDF_UPLOADED.path} [Image #1]`, images: [UPLOADED.path] });
+});
+
+test("a file the browser called an image but the server found to be a PDF loses its token", async () => {
+  // The server sniffs; the browser guesses from the name. The path then goes
+  // in the words, or the reply would wait for an image chip that never comes.
+  const { host, calls } = await mount({ "/image": () => PDF_UPLOADED });
+  await choose(host, png("actually-a.pdf.png"));
+  const field = host.querySelector<HTMLTextAreaElement>("#term-reply-input")!;
+  expect(field.value).toBe("");
+  expect(host.querySelector(".term-att-file"), "shown as a file").not.toBeNull();
+
+  await click(host.querySelector(".term-reply button[type=submit]"));
+  const sent = calls.find((c) => c.url.includes("/text"))?.body as { text: string };
+  expect(sent).toEqual({ text: PDF_UPLOADED.path });
+});
+
+test("pasting a PDF attaches it", async () => {
+  const { host, calls } = await mount(byType());
+  const field = host.querySelector<HTMLInputElement>("#term-reply-input")!;
+  const ev = pasteEvent([pdf("pasted.pdf")]);
+  await fire(field, ev);
+  await settle();
+  expect(calls.filter((c) => c.url.includes("/image"))).toHaveLength(1);
+  expect(textsOf(host, ".term-att-name")).toEqual(["pasted.pdf"]);
 });

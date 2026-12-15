@@ -2329,6 +2329,22 @@ body {
   background: var(--surface);
 }
 
+/* A PDF's chip leads with a file glyph where an image has its thumbnail:
+   the same box, so the two kinds sit level in one row. */
+.term-att-file {
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--fg-dim);
+}
+
+.term-att-file svg { width: 1.1rem; height: 1.1rem; }
+
 .term-att-name {
   max-width: 10rem;
   overflow: hidden;

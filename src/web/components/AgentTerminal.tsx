@@ -25,7 +25,7 @@ const SETTLE_BEFORE_HEAL_MS = 1_500;
 import { hasProse, trimSeen } from "@web/journal-overlap";
 import { NotesField } from "@web/components/NotesField";
 import { ChevronDownIcon, ChevronUpIcon, CloseIcon, CursorIcon } from "@web/components/ui/icons";
-import { ImageIcon, SendIcon } from "@web/components/ui/icons";
+import { FileIcon, ImageIcon, SendIcon } from "@web/components/ui/icons";
 import { Keypad, KeypadToggle } from "@web/components/ui/Keypad";
 import {
   emptyJournal, journalFor, screenFor, updateJournal, type JournalState,
@@ -42,7 +42,7 @@ import { readPrefs, readQuickReplies, type KeypadPref } from "@web/prefs";
 const REPLY_MAX_PX = 132;
 
 /**
- * One image attached but not yet sent.
+ * One file attached but not yet sent: an image, or a PDF (`kind: "file"`).
  *
  * `token` is identity, not decoration: two uploads can finish out of order, and
  * a positional update would then fill the wrong chip. `path === null` means the
@@ -52,6 +52,12 @@ interface Attachment {
   token: object;
   label: string;
   path: string | null;
+  /**
+   * An IMAGE has an `[Image #N]` in the field and travels in `images`; a
+   * FILE (a PDF) has neither — Claude Code makes no image chip of its path,
+   * and the server would wait for one — so its path goes into the words.
+   */
+  kind: "image" | "file";
   /**
    * An object URL for the local file, or null where the browser has no
    * `createObjectURL` (or refused one).
@@ -63,6 +69,16 @@ interface Attachment {
    */
   thumb: string | null;
 }
+
+/** The types the picker offers; the server sniffs and accepts the same. */
+const ATTACH_ACCEPT = "image/png,image/jpeg,image/gif,image/webp,application/pdf";
+
+/** A PDF by what the browser says, or by name where it says nothing. */
+const isPdf = (f: File) => f.type === "application/pdf" || (f.type === "" && /\.pdf$/i.test(f.name));
+
+/** An image attachment's N in `[Image #N]`: images before it, plus one. */
+const imageNumber = (list: readonly Attachment[], i: number) =>
+  list.slice(0, i + 1).filter((a) => a.kind === "image").length;
 
 /** An object URL, or null rather than throwing where the API is absent. */
 function thumbFor(file: Blob): string | null {
@@ -277,7 +293,22 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
     const gone = attachedRef.current[i]!;
     if (gone.thumb) URL.revokeObjectURL(gone.thumb);
     setAttached((prev) => prev.filter((a) => a.token !== token));
-    setReply((prev) => dropImageToken(prev, i + 1));
+    if (gone.kind === "image") setReply((prev) => dropImageToken(prev, imageNumber(attachedRef.current, i)));
+  };
+
+  /**
+   * An image the SERVER found to be a PDF (it sniffs; the browser guessed
+   * from the name): its token goes and it becomes a file, or the reply would
+   * wait for an image chip that never comes.
+   */
+  const asFile = (token: object) => {
+    const i = attachedRef.current.findIndex((a) => a.token === token);
+    if (i === -1 || attachedRef.current[i]!.kind !== "image") return;
+    const n = imageNumber(attachedRef.current, i);
+    const gone = attachedRef.current[i]!;
+    if (gone.thumb) URL.revokeObjectURL(gone.thumb);
+    setAttached((prev) => prev.map((a) => (a.token === token ? { ...a, kind: "file", thumb: null } : a)));
+    setReply((prev) => dropImageToken(prev, n));
   };
   const attachRef = useRef<HTMLInputElement>(null);
 
@@ -540,8 +571,10 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
     // field, but the browser keeps where its caret was, and the `caret`
     // state only follows the events React saw.
     let at = replyRef.current?.selectionStart ?? caret;
-    list.forEach((_, k) => {
-      const put = insertImageToken(text, at, attached.length + k + 1);
+    // Images only: a PDF has no token (see `Attachment.kind`).
+    const imagesBefore = attached.filter((a) => a.kind === "image").length;
+    list.filter((f) => !isPdf(f)).forEach((_, k) => {
+      const put = insertImageToken(text, at, imagesBefore + k + 1);
       text = put.text;
       at = put.caret;
     });
@@ -556,10 +589,15 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
       // uploads can finish out of order, and a positional update would then
       // fill the wrong chip.
       const token = {};
-      const thumb = thumbFor(file);
-      setAttached((prev) => [...prev, { token, label, path: null, thumb }]);
+      const kind = isPdf(file) ? "file" : "image";
+      const thumb = kind === "image" ? thumbFor(file) : null;
+      // Into the ref as well: a second file's `asFile`/`detach` may run before
+      // React renders this one.
+      attachedRef.current = [...attachedRef.current, { token, label, path: null, kind, thumb }];
+      setAttached((prev) => [...prev, { token, label, path: null, kind, thumb }]);
       try {
         const saved = await uploadImage(agent.agentId, file);
+        if (kind === "image" && /\.pdf$/i.test(saved.name)) asFile(token);
         setAttached((prev) => prev.map((a) => (a.token === token ? { ...a, path: saved.path } : a)));
         setFeedback(null);
       } catch (err) {
@@ -594,7 +632,7 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
       .map((it) => it.getAsFile())
       .filter((f): f is File => f !== null);
     const images = (fromFiles.length > 0 ? fromFiles : fromItems)
-      .filter((f) => f.type.startsWith("image/"));
+      .filter((f) => f.type.startsWith("image/") || f.type === "application/pdf");
 
     if (images.length === 0) return;
     // Only now: the browser must not ALSO paste a filename into the field.
@@ -680,10 +718,15 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
     // (`@shared/image-tokens`). Words with no token left in them (the
     // operator deleted it, or sent images alone) still carry every image:
     // an untokened image leads the reply.
-    const images = attached.map((a) => a.path ?? "").filter((p) => p !== "");
-    const words = text.trim() === "" && images.length > 0
+    const pathsOf = (kind: Attachment["kind"]) =>
+      attached.filter((a) => a.kind === kind).map((a) => a.path ?? "").filter((p) => p !== "");
+    const images = pathsOf("image");
+    const tokened = text.trim() === "" && images.length > 0
       ? images.map((_, i) => imageToken(i + 1)).join(" ")
       : text;
+    // A PDF's path leads the words as plain text: Claude Code opens a path it
+    // is given, and inside a sentence a path stays a path.
+    const words = [...pathsOf("file"), tokened].filter((w) => w.trim() !== "").join(" ");
     // Only the field's own send replaces a pulled draft; a quick reply is a
     // separate message and leaves the field (and the pull) as they were.
     const replaceDraft = source === "field" && pulled ? pulled.draft : undefined;
@@ -1469,8 +1512,13 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
               {attached.map((a, i) => (
                 <span className="term-att" key={a.label + String(i)} data-pending={a.path === null ? "" : undefined}>
                   {a.thumb && <img className="term-att-thumb" src={a.thumb} alt="" />}
-                  {/* The number its `[Image #N]` in the field uses. */}
-                  <span className="term-att-name"><span className="term-att-n">#{i + 1}</span> {a.label}</span>
+                  {a.kind === "file" && <span className="term-att-file"><FileIcon /></span>}
+                  {/* An image's number is its `[Image #N]` in the field; a
+                      file has no token, so no number. */}
+                  <span className="term-att-name">
+                    {a.kind === "image" && <><span className="term-att-n">#{imageNumber(attached, i)}</span> </>}
+                    {a.label}
+                  </span>
                   {a.path === null ? (
                     <span className="term-att-spin" role="status" aria-label="Uploading" />
                   ) : (
@@ -1564,7 +1612,7 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
               else if (canAcceptSuggestion) void acceptSuggestion();
             }}
           >
-            <label className="sr-only" htmlFor="term-attach-input">Attach an image</label>
+            <label className="sr-only" htmlFor="term-attach-input">Attach a file</label>
             <input
               id="term-attach-input"
               ref={attachRef}
@@ -1573,7 +1621,7 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
               // The phone's own picker — Photo Library, Take Photo, Files —
               // for free, and the only list of types worth declaring is the
               // one the server will actually accept.
-              accept="image/png,image/jpeg,image/gif,image/webp"
+              accept={ATTACH_ACCEPT}
               multiple
               onChange={(e) => void attach(e.target.files)}
             />
@@ -1582,7 +1630,7 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
               variant="outline"
               className="term-attach"
               disabled={busy}
-              aria-label="Attach an image"
+              aria-label="Attach a file"
               onPointerDown={(e) => { e.preventDefault(); }}
               onClick={() => attachRef.current?.click()}
             >

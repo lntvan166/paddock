@@ -66,7 +66,7 @@ test("the harness list is answered, so the create sheet is not empty", () => {
 test("the method is threaded through, since /api/spaces is both a read and a write", () => {
   // GET is the tree; POST creates. Answering both the same way would either
   // break the screen or fake a create.
-  expect(src).toContain("function handle(url: string, body: Record<string, unknown>, method: string)");
+  expect(src).toContain("function handle(url: string, body: Record<string, unknown>, method: string");
   expect(src).toContain('method === "POST"');
 });
 

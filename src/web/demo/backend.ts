@@ -266,7 +266,7 @@ function remember(id: string, digest: string, lines: string[]): void {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-function handle(url: string, body: Record<string, unknown>, method: string): Response {
+function handle(url: string, body: Record<string, unknown>, method: string, upload?: Blob): Response {
   // The demo is the only sanctioned source of screenshots, so every screen the
   // product has must render here — including settings, which needs a whole
   // SettingsView before it will paint at all.
@@ -384,6 +384,21 @@ function handle(url: string, body: Record<string, unknown>, method: string): Res
   // render; every write — an answer, a key, a reply, Dismiss, the open mark —
   // is refused in the same words `paddock --demo` uses.
   if (isCoreId(id) && !APP_READS.has(route)) return refuse();
+
+  /**
+   * An attachment, simulated like `text` below: the browser demo has no disk,
+   * so nothing is written and the path is synthetic — enough for the chip and
+   * the send to be seen. Typed by what the browser says, since there are no
+   * bytes worth sniffing; refused in the real route's words otherwise.
+   */
+  if (route === "image" || route === "file") {
+    const ext = upload ? DEMO_UPLOAD_TYPES[upload.type] : undefined;
+    if (!ext) {
+      return json({ ok: false, detail: "that is not a PNG, JPEG, GIF or WebP image, or a PDF — those are what an agent can read" }, 400);
+    }
+    const name = `demo-${(demoUploads++).toString(16).padStart(8, "0")}.${ext}`;
+    return json({ ok: true, path: `/demo/uploads/${name}`, name });
+  }
 
   if (route === "output") {
     const lines = liveScreen(id);
@@ -567,6 +582,12 @@ class DemoSocket {
   }
 }
 
+/** What the demo's attachment route accepts, by declared type. */
+const DEMO_UPLOAD_TYPES: Record<string, string> = {
+  "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "application/pdf": "pdf",
+};
+let demoUploads = 1;
+
 /** Install the demo backend. Call before the app mounts. */
 export function installDemoBackend(): void {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -581,7 +602,7 @@ export function installDemoBackend(): void {
     const method = (init?.method ?? (typeof input === "object" && "method" in input
       ? (input as Request).method
       : "GET")).toUpperCase();
-    return handle(url, body, method);
+    return handle(url, body, method, init?.body instanceof Blob ? init.body : undefined);
   }) as typeof fetch;
 
   (globalThis as { WebSocket: unknown }).WebSocket = DemoSocket;

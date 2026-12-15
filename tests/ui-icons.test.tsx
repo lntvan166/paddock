@@ -19,6 +19,8 @@ const NAMES = [
   "BackIcon", "AgentsIcon", "SpacesIcon", "SettingsIcon", "KeyboardIcon", "BackspaceIcon",
   // `ImageIcon` joined with the reply field's attach control.
   "ImageIcon",
+  // `FileIcon` on an attachment chip for a PDF, where an image has a thumbnail.
+  "FileIcon",
   // `FlashIcon` with the Quick actions beside the Keys toggle.
   "FlashIcon",
   // `KeyIcon` with the Secret control beside Keys and Quick.

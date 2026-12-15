@@ -30,7 +30,7 @@ import { EMBEDDED } from "@server/embedded";
 import { allowWrite, hostOf, refusalReason } from "@server/origin";
 import { warn } from "@server/term";
 import type { JournalReader } from "@server/journal/read";
-import { MAX_IMAGE_BYTES, type SavedImage } from "@server/uploads/store";
+import { MAX_PDF_BYTES, uploadLimits, type SavedUpload } from "@server/uploads/store";
 import { kindFor, MAX_FILE_BYTES } from "@server/files/kinds";
 import { resolveOpenable } from "@server/files/path";
 import { errorCode } from "@server/startup-errors";
@@ -50,7 +50,7 @@ import {
   type TreePane,
 } from "@shared/types";
 import { diffScreens, digestOf } from "@shared/screen";
-import { isCoreId, rawCoreId } from "@shared/origin";
+import { coreId, isCoreId, rawCoreId } from "@shared/origin";
 import type { HerdrAgentSession } from "@shared/herdr-api";
 
 /** Why a dialog route sent nothing to an app agent: paddock answers only its
@@ -685,13 +685,13 @@ export interface AppDeps {
    */
   saveSecret?: (dir: string, name: string, value: string) => Promise<string>;
   /**
-   * Writes one attached image and returns where it landed.
+   * Writes one attached file (an image or a PDF) and returns where it landed.
    *
    * Injected so the route is exercisable with no filesystem, and OMITTED in
    * `--demo`: a demo that appeared to accept an upload and quietly dropped it
    * would be exactly the mislabelled control this project bans.
    */
-  saveImage?: (bytes: Uint8Array) => Promise<SavedImage | { refused: string }>;
+  saveUpload?: (bytes: Uint8Array) => Promise<SavedUpload | { refused: string }>;
   /**
    * The path↔id map behind the file routes. Omitted in `--demo`, which makes
    * every one of them 404: a demo must never serve a real file off the
@@ -1161,62 +1161,76 @@ export function createApp(deps: AppDeps) {
   });
 
   /**
-   * Attach an image, on its way to an agent.
+   * Attach a file — an image or a PDF — on its way to an agent.
    *
    * The ONE route in paddock that accepts arbitrary bytes and writes them to
    * disk. Raw body rather than multipart: there is one field, and a multipart
    * parser is a larger surface than the thing it would carry.
    *
+   * Two paths, one handler: `/image` is what every shipped client posts to
+   * and stays; `/file` is the same route under the name that fits a PDF.
+   *
    * Refusals are 400 with the reason in `detail`, which the client puts in
-   * front of the operator verbatim — `saveImage` owns what is acceptable (type
+   * front of the operator verbatim — `saveUpload` owns what is acceptable (type
    * sniffed from the bytes, never taken from a header) and this route owns only
    * how that answer is delivered.
    *
    * The size guard here is on the DECLARED length, deliberately ahead of
    * reading the body: buffering half a gigabyte to discover it is too large is
-   * the denial of service, not the defence against it. `saveImage` checks the
-   * real length again, because a declared one is a claim.
+   * the denial of service, not the defence against it. The type is not known
+   * yet, so the bound is the largest type's (a PDF's); `saveUpload` checks the
+   * real length against the sniffed type's own bound, because a declared one
+   * is a claim.
    */
-  app.post("/api/agents/:id/image", async (c) => {
+  const attachFile = async (c: Context) => {
     const agent = deps.store.snapshot().find((a) => a.agentId === c.req.param("id"));
     if (!agent) return c.json({ ok: false, detail: "unknown agent" }, 404);
-    if (!deps.saveImage) {
-      return c.json({ ok: false, detail: "image upload is not configured" }, 404);
+    if (!deps.saveUpload) {
+      return c.json({ ok: false, detail: "file upload is not configured" }, 404);
     }
 
     const declared = Number(c.req.header("content-length") ?? "0");
-    if (Number.isFinite(declared) && declared > MAX_IMAGE_BYTES) {
-      return c.json({
-        ok: false,
-        detail: `images are limited to ${Math.floor(MAX_IMAGE_BYTES / (1024 * 1024))} MB`,
-      }, 413);
+    if (Number.isFinite(declared) && declared > MAX_PDF_BYTES) {
+      return c.json({ ok: false, detail: uploadLimits() }, 413);
     }
 
     const bytes = new Uint8Array(await c.req.arrayBuffer());
-    // Saved here first either way: it is what checks the bytes are an image
-    // and names the file, and it keeps the copy the attachment chip shows.
-    const saved = await deps.saveImage(bytes);
+    // Saved here first either way: it is what checks the bytes are a type an
+    // agent can read and names the file, and it keeps the copy the chip shows.
+    const saved = await deps.saveUpload(bytes);
     if ("refused" in saved) return c.json({ ok: false, detail: saved.refused }, 400);
 
-    // An app agent gets the image ON ITS MACHINE (herdr-core's
+    // A MIRROR is a tab on this machine running `paddock attach <machine>/<t>`;
+    // the agent it shows runs on that machine, so the file goes beside THAT
+    // terminal. `mirrorOf` is read from the tab's argv where the record is
+    // built, never from the request. A failure fails the request: a path on
+    // this disk is nothing to an agent on another machine.
+    const target = agent.mirrorOf && isCoreId(agent.agentId)
+      ? coreId(`${agent.mirrorOf.machine}/${agent.mirrorOf.terminal}`)
+      : agent.agentId;
+    // An app agent gets the file ON ITS MACHINE (herdr-core's
     // `terminal.put`): a path on this disk is nothing to an agent the Herdr
     // app added over SSH. Terminal herdr refuses (`Unsupported`), and its
     // agents are on this machine, so the local path is the right one.
-    if (deps.actions && isCoreId(agent.agentId)) {
+    if (deps.actions && isCoreId(target)) {
       try {
-        const there = await deps.actions.putImage(agent.agentId, saved.name, bytes);
+        const there = await deps.actions.putImage(target, saved.name, bytes);
         return c.json({ ok: true, path: there, name: saved.name });
       } catch (err) {
         // On this machine the local copy still works, and is said; on another
         // machine it would be a path the agent cannot open, so that fails.
-        if (rawCoreId(agent.agentId).includes("/")) {
-          return c.json({ ok: false, detail: `could not send the image to that machine: ${detailOf(err)}` }, failStatus(err));
+        if (rawCoreId(target).includes("/")) {
+          return c.json({ ok: false, detail: `could not send the file to that machine: ${detailOf(err)}` }, failStatus(err));
         }
-        console.info(`image: kept on this machine for ${agent.agentId} (${detailOf(err)})`);
+        console.info(`upload: kept on this machine for ${agent.agentId} (${detailOf(err)})`);
       }
+    } else if (isCoreId(target) && rawCoreId(target).includes("/")) {
+      return c.json({ ok: false, detail: "could not send the file to that machine: herdr-core is not connected" }, 503);
     }
     return c.json({ ok: true, path: saved.path, name: saved.name });
-  });
+  };
+  app.post("/api/agents/:id/image", attachFile);
+  app.post("/api/agents/:id/file", attachFile);
 
   /**
    * Exchange a path for an id.
