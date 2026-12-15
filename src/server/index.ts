@@ -30,6 +30,7 @@ import { PresenceStore } from "@server/state/presence";
 import { Supervisor } from "@server/supervisor";
 import { CoreSupervisor } from "@server/herdr-core/supervisor";
 import { CoreClient, CoreGenerationError, locateCoreSocket } from "@server/herdr-core/socket";
+import { findCoreBinary, relayArgv, relaySocket } from "@server/herdr-core/relay";
 import { createJournalReader, defaultRoots, type JournalReader } from "@server/journal/read";
 import { shapeMessage, shapeSummary } from "@server/herdr/shape";
 import { Hub } from "@server/ws/hub";
@@ -1437,9 +1438,11 @@ if (command === "serve" && serviceKindOf(process.env) !== undefined) {
       port: tailnetPort,
       login: cfg.login,
       publicHosts: tailnetAllowed,
+      relay: { enabled: cfg.remoteTerminals, socket: coreRelaySocket() },
     });
     if (tailnet.ok) {
       console.info(`tailscale: listening on 127.0.0.1:${tailnet.port} for https://${cfg.host} (allows ${cfg.login})`);
+      console.info(`tailscale: remote terminals (/api/core) are ${cfg.remoteTerminals ? "on" : "off"}`);
     } else {
       warn(
         `paddock: tailnet listener not started — ${tailnet.error}. ` +
@@ -1671,6 +1674,43 @@ if (command === "tunnel") {
     console.error(`paddock: could not clear state file (${String(e)})`),
   );
   process.exit(code);
+}
+
+/**
+ * The `/api/core` relay's socket handlers: every connection spawns
+ * `herdr-core connect` — paddock watches herdr-core's default session (see
+ * `locateCoreSocket`), so no `--session` — and stderr is logged line by line at
+ * INFO, so a refusal from the core is visible rather than lost.
+ */
+function coreRelaySocket() {
+  const log = (m: string) => console.info(m);
+  return relaySocket({
+    log,
+    argv: () => {
+      const bin = findCoreBinary();
+      return bin === null ? null : relayArgv({ bin, session: null });
+    },
+    spawn: (argv) => {
+      const child = Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+      void (async () => {
+        let rest = "";
+        const decoder = new TextDecoder();
+        for await (const chunk of child.stderr) {
+          rest += decoder.decode(chunk, { stream: true });
+          const lines = rest.split("\n");
+          rest = lines.pop() ?? "";
+          for (const line of lines) if (line.trim() !== "") log(`relay: herdr-core connect: ${line}`);
+        }
+        if (rest.trim() !== "") log(`relay: herdr-core connect: ${rest}`);
+      })().catch((err) => log(`relay: reading herdr-core connect's stderr failed (${String(err)})`));
+      return {
+        stdin: child.stdin,
+        stdout: child.stdout,
+        exited: child.exited,
+        kill: () => child.kill(),
+      };
+    },
+  });
 }
 
 /** The usage reader, or undefined when this machine has no `claude` CLI. */

@@ -4,6 +4,7 @@ import type { PresenceStore } from "@server/state/presence";
 import type { Hub, HubClient } from "@server/ws/hub";
 import { allowUpgrade, hostOf } from "@server/origin";
 import type { ClientMessage } from "@shared/types";
+import type { RelayConn } from "@server/herdr-core/relay";
 
 /**
  * What a socket carries: the hub client it was added as, so `close` can remove
@@ -11,6 +12,8 @@ import type { ClientMessage } from "@shared/types";
  */
 export interface WsData {
   client?: HubClient;
+  /** Set at upgrade on the tailnet listener's `/api/core` only: a core relay socket, not a hub one. */
+  relay?: RelayConn;
 }
 
 export interface HubSocketDeps {

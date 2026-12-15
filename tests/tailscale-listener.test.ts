@@ -2,7 +2,11 @@ import { afterEach, expect, test } from "bun:test";
 import { connect } from "node:net";
 import type { WebSocketHandler } from "bun";
 import { startTailnetListener, tailnetHosts } from "@server/tailscale/listener";
-import type { WsData } from "@server/ws/serve";
+import { hubWebSocket, parseClientMessage, type WsData } from "@server/ws/serve";
+import { relaySocket } from "@server/herdr-core/relay";
+import { createApp } from "@server/routes";
+import { AgentStore } from "@server/state/store";
+import { Hub } from "@server/ws/hub";
 
 /**
  * The tailnet listener, through REAL sockets.
@@ -208,4 +212,181 @@ test("tailnetRefusal is used only by the tailnet listener", async () => {
     if ((await Bun.file(f).text()).includes("tailnetRefusal")) users.push(f);
   }
   expect(users.sort()).toEqual(["src/server/tailscale/gate.ts", "src/server/tailscale/listener.ts"]);
+});
+
+// ---- /api/core: the herdr-core relay ------------------------------------------
+
+/** A listener with a relay whose child is a fake that records what reaches stdin. */
+function relayHarness(enabled: boolean) {
+  const stdin: Uint8Array[] = [];
+  const spawned: string[][] = [];
+  const consulted: string[] = [];
+  let exit!: (c: number) => void;
+  const socket = relaySocket({
+    argv: () => { consulted.push("argv"); return ["/x/herdr-core", "connect"]; },
+    spawn: (argv) => {
+      spawned.push(argv);
+      return {
+        stdin: { write: (b) => { stdin.push(new Uint8Array(b)); }, flush() {}, end() {} },
+        stdout: { async *[Symbol.asyncIterator]() {} },
+        exited: new Promise<number>((r) => { exit = r; }),
+        kill: () => exit(143),
+      };
+    },
+    log: () => {},
+  });
+  const calls: string[] = [];
+  const r = startTailnetListener({
+    app: { fetch: (req) => { calls.push(new URL(req.url).pathname); return new Response("app"); } },
+    websocket: { message() {} },
+    port: 0,
+    login: LOGIN,
+    publicHosts: () => tailnetHosts([], HOST),
+    relay: { enabled, socket },
+  });
+  if (!r.ok) throw new Error(`listener did not start: ${r.error}`);
+  stops.push(r.stop);
+  return { ...r, stdin, spawned, consulted, calls };
+}
+
+const RELAY_WS = {
+  Upgrade: "websocket",
+  Connection: "Upgrade",
+  "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+  "Sec-WebSocket-Version": "13",
+};
+
+
+/**
+ * A WebSocket client over a raw socket. Not the global `WebSocket`: the suite
+ * runs in one process and a component test's happy-dom replaces that global
+ * (`tests/support/dom.ts`), so a test using it passes alone and fails in
+ * `make test`. Client frames are masked, as RFC 6455 requires.
+ */
+function rawWs(port: number, path: string, headers: Record<string, string>) {
+  const sock = connect({ host: "127.0.0.1", port });
+  let head = "";
+  let upgraded = false;
+  let closed = false;
+  sock.on("close", () => { closed = true; });
+  const open = new Promise<void>((resolve, reject) => {
+    sock.on("error", reject);
+    sock.on("data", (d) => {
+      if (upgraded) return;
+      head += d.toString("latin1");
+      if (!head.includes("\r\n\r\n")) return;
+      if (/^HTTP\/1\.1 101/.test(head)) { upgraded = true; resolve(); }
+      else reject(new Error(`not upgraded: ${head.slice(0, 80)}`));
+    });
+    sock.on("connect", () => {
+      const lines = [`GET ${path} HTTP/1.1`, `Host: ${HOST}`, ...Object.entries({ ...RELAY_WS, ...headers }).map(([k, v]) => `${k}: ${v}`), "", ""];
+      sock.write(lines.join("\r\n"));
+    });
+  });
+  const send = (opcode: 1 | 2, payload: Uint8Array) => {
+    const n = payload.byteLength;
+    const len = n < 126 ? [0x80 | n] : n < 65536 ? [0x80 | 126, n >> 8, n & 0xff] : [0x80 | 127, 0, 0, 0, 0, (n >>> 24) & 0xff, (n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
+    const mask = [0x12, 0x34, 0x56, 0x78];
+    const body = new Uint8Array(n);
+    for (let i = 0; i < n; i++) body[i] = payload[i]! ^ mask[i & 3]!;
+    sock.write(Buffer.concat([Buffer.from([0x80 | opcode, ...len, ...mask]), Buffer.from(body)]));
+  };
+  return { open, send, isClosed: () => closed, end: () => sock.destroy() };
+}
+
+test("/api/core upgrade with the relay off is 403 naming the CLI switch", async () => {
+  const h = relayHarness(false);
+  const res = await raw(h.port, { path: "/api/core", headers: { ...RELAY_WS, "Tailscale-User-Login": LOGIN } });
+  expect(res.status).toBe(403);
+  expect(JSON.parse(res.body).detail).toContain("paddock tailscale --allow-remote-terminals");
+  expect(h.spawned).toEqual([]);
+});
+
+test("/api/core without identity is refused by the gate; the relay is never consulted", async () => {
+  const h = relayHarness(true);
+  const res = await raw(h.port, { path: "/api/core", headers: RELAY_WS });
+  expect(res.status).toBe(403);
+  expect(JSON.parse(res.body).detail).toStartWith("tailnet: ");
+  await Bun.sleep(20);
+  expect(h.consulted).toEqual([]);
+  expect(h.spawned).toEqual([]);
+});
+
+test("/api/core from a foreign Origin is refused even with the relay on", async () => {
+  const h = relayHarness(true);
+  const res = await raw(h.port, {
+    path: "/api/core",
+    headers: { ...RELAY_WS, Origin: "https://evil.example.net", "Tailscale-User-Login": LOGIN },
+  });
+  expect(res.status).toBe(403);
+  expect(h.spawned).toEqual([]);
+});
+
+test("a plain GET /api/core is 403 when off and 426 when on", async () => {
+  const off = relayHarness(false);
+  const a = await raw(off.port, { path: "/api/core", headers: { "Tailscale-User-Login": LOGIN } });
+  expect(a.status).toBe(403);
+  expect(JSON.parse(a.body).detail).toContain("paddock tailscale --allow-remote-terminals");
+  const on = relayHarness(true);
+  const b = await raw(on.port, { path: "/api/core", headers: { "Tailscale-User-Login": LOGIN } });
+  expect(b.status).toBe(426);
+  expect(JSON.parse(b.body).detail).toBe("upgrade required");
+  expect(on.calls).toEqual([]);
+});
+
+test("with the relay on, /api/core upgrades and a 64 KiB binary frame reaches the child intact", async () => {
+  const h = relayHarness(true);
+  const res = await raw(h.port, { path: "/api/core", headers: { ...RELAY_WS, "Tailscale-User-Login": LOGIN } });
+  expect(res.status).toBe(101);
+
+  const frame = new Uint8Array(64 * 1024);
+  for (let i = 0; i < frame.length; i++) frame[i] = (i * 31) & 0xff;
+  const ws = rawWs(h.port, "/api/core", { "Tailscale-User-Login": LOGIN });
+  await ws.open;
+  ws.send(2, frame);
+  for (let i = 0; i < 50; i++) {
+    if (h.stdin.reduce((n, b) => n + b.byteLength, 0) >= frame.length) break;
+    await Bun.sleep(10);
+  }
+  ws.end();
+  const got = new Uint8Array(h.stdin.reduce((n, b) => n + b.byteLength, 0));
+  let at = 0;
+  for (const b of h.stdin) { got.set(b, at); at += b.byteLength; }
+  expect(got.byteLength).toBe(frame.length);
+  expect(Buffer.from(got).equals(Buffer.from(frame))).toBe(true);
+  // Two sockets opened (the raw 101 probe, then this one); each ran only `connect`.
+  for (const argv of h.spawned) expect(argv).toEqual(["/x/herdr-core", "connect"]);
+});
+
+test("a hub /ws client on the tailnet listener survives a 2 KB frame, which is ignored", async () => {
+  const sets: unknown[] = [];
+  const presence = { set: (_c: unknown, v: unknown) => { sets.push(v); }, drop() {} };
+  const websocket = hubWebSocket({
+    hub: new Hub(), hostId: "dev-box", store: new AgentStore("dev-box"), presence: presence as never,
+  });
+  const r = startTailnetListener({
+    app: { fetch: () => new Response("app") }, websocket, port: 0, login: LOGIN,
+    publicHosts: () => tailnetHosts([], HOST),
+  });
+  if (!r.ok) throw new Error(r.error);
+  stops.push(r.stop);
+  const ws = rawWs(r.port, "/ws", { "Tailscale-User-Login": LOGIN, Origin: `https://${HOST}` });
+  await ws.open;
+  const big = JSON.stringify({ type: "viewing", deviceKey: null, agentId: "a".repeat(2048) });
+  expect(parseClientMessage(big)).toBeNull();
+  const enc = new TextEncoder();
+  ws.send(1, enc.encode(big));
+  ws.send(1, enc.encode(JSON.stringify({ type: "viewing", deviceKey: null, agentId: "api-refactor" })));
+  for (let i = 0; i < 50 && sets.length === 0; i++) await Bun.sleep(10);
+  expect(ws.isClosed()).toBe(false);
+  expect(sets).toEqual([{ deviceKey: null, agentId: "api-refactor" }]);
+  ws.end();
+});
+
+test("the MAIN listener's app has no /api/core: 404", async () => {
+  const app = createApp({
+    store: new AgentStore("dev-box"), hub: new Hub(), now: () => 0, health: () => ({}) as never,
+  } as never);
+  const res = await app.request("/api/core");
+  expect(res.status).toBe(404);
 });

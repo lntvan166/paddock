@@ -1,4 +1,6 @@
-import type { WebSocketHandler } from "bun";
+import type { Server, WebSocketHandler } from "bun";
+import { RELAY_PATH, type RelaySocket } from "@server/herdr-core/relay";
+import { allowUpgrade, hostOf } from "@server/origin";
 import { errorCode } from "@server/startup-errors";
 import { tailnetRefusal } from "@server/tailscale/gate";
 import { tryUpgradeWs, type WsData } from "@server/ws/serve";
@@ -19,7 +21,23 @@ export interface TailnetListenerOpts {
   login: string;
   /** This listener's own allowlist: the shared list plus the ts.net host. */
   publicHosts: () => readonly string[];
+  /**
+   * The herdr-core relay at `/api/core`. Absent or `enabled:false` answers 403
+   * naming the CLI switch; only `tailscale.json` (written by the CLI) turns it on.
+   */
+  relay?: { enabled: boolean; socket: RelaySocket };
 }
+
+/** The sentence a refused `/api/core` carries: what is off and the one way to turn it on. */
+export const RELAY_OFF_DETAIL =
+  "remote terminals are off on this machine; run `paddock tailscale --allow-remote-terminals` here to turn them on";
+
+/**
+ * A relay frame can be a whole hc protocol message (a screen, a scrollback),
+ * so the tailnet listener's cap is 1 MiB rather than the hub's 1 KB. The hub
+ * path still drops anything over `MAX_CLIENT_FRAME` in its own `message()`.
+ */
+export const TAILNET_MAX_FRAME = 1 << 20;
 
 export type TailnetListener =
   | { ok: true; port: number; hostname: string; stop(): void }
@@ -57,11 +75,12 @@ export function startTailnetListener(o: TailnetListenerOpts): TailnetListener {
       fetch(req, srv) {
         const refused = tailnetRefusal(req, o.login);
         if (refused !== null) return refused;
+        if (new URL(req.url).pathname === RELAY_PATH) return relayUpgrade(req, srv, o);
         const ws = tryUpgradeWs(req, srv, o.publicHosts());
         if (ws !== null) return ws;
         return o.app.fetch(req);
       },
-      websocket: o.websocket,
+      websocket: dispatchSocket(o.websocket, o.relay?.socket),
     });
   } catch (err) {
     if (errorCode(err) !== "EADDRINUSE") throw err;
@@ -79,5 +98,60 @@ export function startTailnetListener(o: TailnetListenerOpts): TailnetListener {
     // test of this value tests the socket.
     hostname: server.hostname ?? "",
     stop: () => server.stop(true),
+  };
+}
+
+/**
+ * `/api/core`, reached only after the identity gate. Off → 403 with the CLI
+ * switch; not an upgrade → 426. An `Origin` is refused unless same-origin: the
+ * `paddock pipe` client sends none, and a browser always does, so this stops a
+ * page open in the operator's browser on the tailnet (where `tailscale serve`
+ * would add their identity) from opening the socket.
+ */
+function relayUpgrade(req: Request, srv: Server<WsData>, o: TailnetListenerOpts): Response | undefined {
+  if (o.relay === undefined || !o.relay.enabled) {
+    return Response.json({ ok: false, detail: RELAY_OFF_DETAIL }, { status: 403 });
+  }
+  if ((req.headers.get("upgrade") ?? "").toLowerCase() !== "websocket") {
+    return Response.json({ ok: false, detail: "upgrade required" }, { status: 426 });
+  }
+  const origin = req.headers.get("origin");
+  if (origin !== null && !allowUpgrade(origin, hostOf(req), o.publicHosts())) {
+    return Response.json({ ok: false, detail: "cross-origin rejected" }, { status: 403 });
+  }
+  const upgraded = srv.upgrade(req, { data: { relay: { child: null, closed: false } } });
+  return upgraded ? undefined : new Response("upgrade failed", { status: 400 });
+}
+
+/**
+ * One handler for both kinds of socket on this listener: a relay socket (marked
+ * at upgrade) goes to the relay, everything else to the hub's handlers
+ * unchanged. Only the frame cap differs from the main listener's.
+ */
+function dispatchSocket(hub: WebSocketHandler<WsData>, relay: RelaySocket | undefined): WebSocketHandler<WsData> {
+  return {
+    maxPayloadLength: TAILNET_MAX_FRAME,
+    open(ws) {
+      if (ws.data.relay !== undefined) {
+        if (relay === undefined) ws.close(1011, "relay is off");
+        else relay.open(ws);
+        return;
+      }
+      return hub.open?.(ws);
+    },
+    message(ws, data) {
+      if (ws.data.relay !== undefined) {
+        relay?.message(ws, data);
+        return;
+      }
+      return hub.message(ws, data);
+    },
+    close(ws, code, reason) {
+      if (ws.data.relay !== undefined) {
+        relay?.close(ws, code, reason);
+        return;
+      }
+      return hub.close?.(ws, code, reason);
+    },
   };
 }
