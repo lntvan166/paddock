@@ -620,7 +620,12 @@ What paddock does with it:
   mirrors. A failed put to another machine fails; on this machine the local
   copy is still a path the agent can open, so it is kept and said. A PDF over
   the core's 8 MB per put therefore reaches a local app agent (local copy) but
-  not a remote or mirrored one.
+  not a remote or mirrored one, and for those it is refused on the declared
+  length before the body is read.
+- **A PDF's path goes AFTER the words** (`Attached: <path>` when there are
+  none). A prompt that starts with `/` is Claude Code's slash-command trigger,
+  and an absolute path starts with `/`. Not measured on a live Claude Code;
+  placing it after the words removes the question rather than answering it.
 - **The reply field holds `[Image #N]` at the caret**, Claude Code's own
   label, never a path. The server delivers a reply with images as parts: the
   words, each image path pasted alone where its token was, then the last

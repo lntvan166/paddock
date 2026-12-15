@@ -324,7 +324,9 @@ test("leaving the agent releases any thumbnail still held", async () => {
 // Claude Code reads a PDF from an absolute path. It is not an image: pasting
 // its path makes no `[Image #N]` chip in Claude Code, so a PDF gets NO token in
 // the field and does not travel in `images` (where the server would wait for a
-// chip that never comes). Its path goes into the words instead.
+// chip that never comes). Its path goes into the words instead — AFTER them,
+// never first: a prompt that starts with `/` is Claude Code's slash-command
+// trigger, and an absolute path starts with `/`.
 
 const PDF_UPLOADED = { ok: true, path: "/srv/config/uploads/2026-08-27-b4e0d2f9.pdf", name: "2026-08-27-b4e0d2f9.pdf" };
 const pdf = (name: string) =>
@@ -366,17 +368,18 @@ test("a PDF's path goes to the agent in the words, not as an image", async () =>
   await click(host.querySelector(".term-reply button[type=submit]"));
 
   const sent = calls.find((c) => c.url.includes("/text"))?.body as { text: string; images?: string[] };
-  expect(sent).toEqual({ text: `${PDF_UPLOADED.path} summarise chapter 2` });
+  expect(sent).toEqual({ text: `summarise chapter 2 ${PDF_UPLOADED.path}` });
 });
 
-test("a PDF alone is a message: its path", async () => {
+test("a PDF alone is a message, and it does not start with a slash", async () => {
   const { host, calls } = await mount(byType());
   await choose(host, pdf("report.pdf"));
 
   await click(host.querySelector(".term-reply button[type=submit]"));
 
   const sent = calls.find((c) => c.url.includes("/text"))?.body as { text: string };
-  expect(sent).toEqual({ text: PDF_UPLOADED.path });
+  expect(sent).toEqual({ text: `Attached: ${PDF_UPLOADED.path}` });
+  expect(sent.text.startsWith("/")).toBe(false);
 });
 
 test("beside images, a PDF takes no number and removing it leaves their tokens alone", async () => {
@@ -400,7 +403,7 @@ test("beside images, a PDF takes no number and removing it leaves their tokens a
 
   await click(host.querySelector(".term-reply button[type=submit]"));
   const sent = calls.find((c) => c.url.includes("/text"))?.body as { text: string; images: string[] };
-  expect(sent).toEqual({ text: `${PDF_UPLOADED.path} [Image #1]`, images: [UPLOADED.path] });
+  expect(sent).toEqual({ text: `[Image #1] ${PDF_UPLOADED.path}`, images: [UPLOADED.path] });
 });
 
 test("a file the browser called an image but the server found to be a PDF loses its token", async () => {
@@ -414,7 +417,21 @@ test("a file the browser called an image but the server found to be a PDF loses 
 
   await click(host.querySelector(".term-reply button[type=submit]"));
   const sent = calls.find((c) => c.url.includes("/text"))?.body as { text: string };
-  expect(sent).toEqual({ text: PDF_UPLOADED.path });
+  expect(sent).toEqual({ text: `Attached: ${PDF_UPLOADED.path}` });
+});
+
+test("words that themselves start with a slash keep their command; the path follows", async () => {
+  // The operator's own `/review` is still a command. Only the path must never
+  // be the thing that starts the prompt.
+  const { host, calls } = await mount(byType());
+  const field = host.querySelector<HTMLTextAreaElement>("#term-reply-input")!;
+  await typeInto(field, "/review this");
+  await choose(host, pdf("report.pdf"));
+
+  await click(host.querySelector(".term-reply button[type=submit]"));
+
+  const sent = calls.find((c) => c.url.includes("/text"))?.body as { text: string };
+  expect(sent).toEqual({ text: `/review this ${PDF_UPLOADED.path}` });
 });
 
 test("pasting a PDF attaches it", async () => {

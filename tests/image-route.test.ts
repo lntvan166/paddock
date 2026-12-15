@@ -218,3 +218,71 @@ test("a failed put for a mirror agent fails, rather than return a local path", a
   expect(body.detail).toContain("could not send the file to that machine");
   expect(body.path).toBeUndefined();
 });
+
+// ---- the core's 8 MB cap, before the body is read ----------------------------
+//
+// herdr-core takes at most 8 MB per `terminal.put`. For an agent on another
+// machine (or mirrored from one) a larger file can never arrive, so it is
+// refused on the declared length before a 32 MB body crosses a phone link.
+
+const OVER_PUT = String(8 * 1024 * 1024 + 1);
+
+test("a mirror agent's file over the core's cap is refused before the body is read", async () => {
+  const saved: number[] = [];
+  const store = new AgentStore("dev-box");
+  store.replaceAll([
+    agent({ agentId: "hc.t3", origin: "core", name: "api-refactor", mirrorOf: { machine: "mac", terminal: "t7" } }),
+  ], NOW, "core");
+  const app = createApp({
+    store, hub: new Hub(), health: () => ({}) as never,
+    saveUpload: async (b) => { saved.push(b.length); return storedPdf; },
+    actions: { async putImage() { return "/remote/x.pdf"; } } as never,
+  });
+  const res = await app.request("/api/agents/hc.t3/image", { method: "POST", body: PDF, headers: { "content-length": OVER_PUT } });
+  expect(res.status).toBe(413);
+  const detail = (await res.json()).detail as string;
+  expect(detail).toContain("mac");
+  expect(detail).toContain("another machine");
+  expect(detail).toContain("8 MB");
+  expect(saved, "nothing was written").toEqual([]);
+});
+
+test("a remote agent's file over the core's cap is refused even with no declared length", async () => {
+  const saved: number[] = [];
+  const store = new AgentStore("dev-box");
+  store.replaceAll([agent({ agentId: "hc.build-box/t9", origin: "core" })], NOW, "core");
+  const app = createApp({
+    store, hub: new Hub(), health: () => ({}) as never,
+    saveUpload: async (b) => { saved.push(b.length); return storedPdf; },
+    actions: { async putImage() { return "/remote/x.pdf"; } } as never,
+  });
+  const big = new Uint8Array(8 * 1024 * 1024 + 1);
+  big.set(PDF);
+  const res = await app.request(`/api/agents/${encodeURIComponent("hc.build-box/t9")}/image`, { method: "POST", body: big });
+  expect(res.status).toBe(413);
+  expect((await res.json()).detail).toContain("build-box");
+  expect(saved).toEqual([]);
+});
+
+test("a LOCAL app agent's large PDF is not held to the remote cap", async () => {
+  const store = new AgentStore("dev-box");
+  store.replaceAll([agent({ agentId: "hc.t7", origin: "core" })], NOW, "core");
+  const app = createApp({
+    store, hub: new Hub(), health: () => ({}) as never,
+    saveUpload: async () => storedPdf,
+    actions: { async putImage() { return "/local/x.pdf"; } } as never,
+  });
+  const big = await app.request("/api/agents/hc.t7/image", { method: "POST", body: PDF, headers: { "content-length": OVER_PUT } });
+  expect(big.status).toBe(200);
+});
+
+test("a mirror agent with no herdr-core actions fails rather than return a local path", async () => {
+  const store = new AgentStore("dev-box");
+  store.replaceAll([
+    agent({ agentId: "hc.t3", origin: "core", mirrorOf: { machine: "mac", terminal: "t7" } }),
+  ], NOW, "core");
+  const app = createApp({ store, hub: new Hub(), health: () => ({}) as never, saveUpload: async () => storedPdf });
+  const res = await app.request("/api/agents/hc.t3/image", { method: "POST", body: PDF });
+  expect(res.status).toBe(503);
+  expect((await res.json()).ok).toBe(false);
+});

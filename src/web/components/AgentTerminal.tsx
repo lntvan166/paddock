@@ -724,9 +724,14 @@ export function AgentTerminal({ agent, onBack, backLabel }: AgentTerminalProps) 
     const tokened = text.trim() === "" && images.length > 0
       ? images.map((_, i) => imageToken(i + 1)).join(" ")
       : text;
-    // A PDF's path leads the words as plain text: Claude Code opens a path it
-    // is given, and inside a sentence a path stays a path.
-    const words = [...pathsOf("file"), tokened].filter((w) => w.trim() !== "").join(" ");
+    // A PDF's path FOLLOWS the words as plain text: Claude Code opens a path
+    // it is given, and inside a sentence a path stays a path. Never first: a
+    // prompt starting with `/` is Claude Code's slash-command trigger, and an
+    // absolute path starts with `/`. With no words, a neutral word leads.
+    const files = pathsOf("file");
+    const words = files.length === 0
+      ? tokened
+      : `${tokened.trim() === "" ? "Attached:" : tokened.trimEnd()} ${files.join(" ")}`;
     // Only the field's own send replaces a pulled draft; a quick reply is a
     // separate message and leaves the field (and the pull) as they were.
     const replaceDraft = source === "field" && pulled ? pulled.draft : undefined;

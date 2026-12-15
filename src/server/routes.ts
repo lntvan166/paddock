@@ -30,7 +30,7 @@ import { EMBEDDED } from "@server/embedded";
 import { allowWrite, hostOf, refusalReason } from "@server/origin";
 import { warn } from "@server/term";
 import type { JournalReader } from "@server/journal/read";
-import { MAX_PDF_BYTES, uploadLimits, type SavedUpload } from "@server/uploads/store";
+import { MAX_PDF_BYTES, MAX_REMOTE_UPLOAD_BYTES, remoteUploadLimit, uploadLimits, type SavedUpload } from "@server/uploads/store";
 import { kindFor, MAX_FILE_BYTES } from "@server/files/kinds";
 import { resolveOpenable } from "@server/files/path";
 import { errorCode } from "@server/startup-errors";
@@ -1189,17 +1189,6 @@ export function createApp(deps: AppDeps) {
       return c.json({ ok: false, detail: "file upload is not configured" }, 404);
     }
 
-    const declared = Number(c.req.header("content-length") ?? "0");
-    if (Number.isFinite(declared) && declared > MAX_PDF_BYTES) {
-      return c.json({ ok: false, detail: uploadLimits() }, 413);
-    }
-
-    const bytes = new Uint8Array(await c.req.arrayBuffer());
-    // Saved here first either way: it is what checks the bytes are a type an
-    // agent can read and names the file, and it keeps the copy the chip shows.
-    const saved = await deps.saveUpload(bytes);
-    if ("refused" in saved) return c.json({ ok: false, detail: saved.refused }, 400);
-
     // A MIRROR is a tab on this machine running `paddock attach <machine>/<t>`;
     // the agent it shows runs on that machine, so the file goes beside THAT
     // terminal. `mirrorOf` is read from the tab's argv where the record is
@@ -1208,6 +1197,29 @@ export function createApp(deps: AppDeps) {
     const target = agent.mirrorOf && isCoreId(agent.agentId)
       ? coreId(`${agent.mirrorOf.machine}/${agent.mirrorOf.terminal}`)
       : agent.agentId;
+    // Another machine's agent can only be reached through `terminal.put`,
+    // which herdr-core caps at 8 MB: past that the file can never arrive, so
+    // it is refused on the declared length before a 32 MB body crosses a
+    // phone link, and on the real one before anything is written here.
+    const remoteMachine = isCoreId(target) && rawCoreId(target).includes("/")
+      ? rawCoreId(target).split("/")[0]!
+      : null;
+    const cap = remoteMachine !== null ? MAX_REMOTE_UPLOAD_BYTES : MAX_PDF_BYTES;
+    const tooBig = () => (remoteMachine !== null ? remoteUploadLimit(remoteMachine) : uploadLimits());
+
+    const declared = Number(c.req.header("content-length") ?? "0");
+    if (Number.isFinite(declared) && declared > cap) {
+      return c.json({ ok: false, detail: tooBig() }, 413);
+    }
+
+    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    if (remoteMachine !== null && bytes.byteLength > cap) {
+      return c.json({ ok: false, detail: tooBig() }, 413);
+    }
+    // Saved here first either way: it is what checks the bytes are a type an
+    // agent can read and names the file, and it keeps the copy the chip shows.
+    const saved = await deps.saveUpload(bytes);
+    if ("refused" in saved) return c.json({ ok: false, detail: saved.refused }, 400);
     // An app agent gets the file ON ITS MACHINE (herdr-core's
     // `terminal.put`): a path on this disk is nothing to an agent the Herdr
     // app added over SSH. Terminal herdr refuses (`Unsupported`), and its
@@ -1219,12 +1231,12 @@ export function createApp(deps: AppDeps) {
       } catch (err) {
         // On this machine the local copy still works, and is said; on another
         // machine it would be a path the agent cannot open, so that fails.
-        if (rawCoreId(target).includes("/")) {
+        if (remoteMachine !== null) {
           return c.json({ ok: false, detail: `could not send the file to that machine: ${detailOf(err)}` }, failStatus(err));
         }
         console.info(`upload: kept on this machine for ${agent.agentId} (${detailOf(err)})`);
       }
-    } else if (isCoreId(target) && rawCoreId(target).includes("/")) {
+    } else if (remoteMachine !== null) {
       return c.json({ ok: false, detail: "could not send the file to that machine: herdr-core is not connected" }, 503);
     }
     return c.json({ ok: true, path: saved.path, name: saved.name });

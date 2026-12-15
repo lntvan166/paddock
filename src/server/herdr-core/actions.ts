@@ -621,7 +621,7 @@ export function createCoreActions(
 
     async putImage(target, name, bytes) {
       if (bytes.length > MAX_PUT_BYTES) {
-        throw new Unsupported(`files sent to an app agent are limited to ${MAX_PUT_BYTES / (1024 * 1024)} MB`);
+        throw new Unsupported(`files sent to an agent on another machine are limited to ${MAX_PUT_BYTES / (1024 * 1024)} MB`);
       }
       const c = client();
       const params = { terminal: await putAddress(target), name, data: Buffer.from(bytes).toString("base64") };

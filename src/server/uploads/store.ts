@@ -34,6 +34,19 @@ export const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
  */
 export const MAX_PDF_BYTES = 32 * 1024 * 1024;
 
+/**
+ * The most a file may be on its way to an agent on ANOTHER machine (or one
+ * mirrored from it): herdr-core's own cap on one `terminal.put`. The same value
+ * as `MAX_PUT_BYTES` in `herdr-core/actions.ts`, kept here because the route
+ * must not import herdr-core; a test holds the two equal.
+ */
+export const MAX_REMOTE_UPLOAD_BYTES = 8 * 1024 * 1024;
+
+/** The refusal for a file too large to reach `machine`. */
+export function remoteUploadLimit(machine: string): string {
+  return `this agent runs on ${machine}; files sent to an agent on another machine are limited to ${MAX_REMOTE_UPLOAD_BYTES / MB} MB`;
+}
+
 /** How much the directory may hold before the oldest are dropped: several PDFs. */
 export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
 

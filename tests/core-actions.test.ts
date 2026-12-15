@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { BackendUnavailable, Unsupported } from "@server/action-errors";
 import { OPEN_HERDR_TO_RENAME, type AppSocket } from "@server/herdr-core/app-socket";
-import { NAV_TO_CORE, createCoreActions } from "@server/herdr-core/actions";
+import { MAX_PUT_BYTES, NAV_TO_CORE, createCoreActions } from "@server/herdr-core/actions";
+import { MAX_REMOTE_UPLOAD_BYTES } from "@server/uploads/store";
 import { LiveScreens } from "@server/herdr-core/live-screen";
 import { CoreError } from "@server/herdr-core/socket";
 import { CTRL_LETTERS, NAV_KEYS } from "@shared/types";
@@ -615,9 +616,15 @@ test("the mirror exception reaches only `terminal.put`, not keys", async () => {
   expect(calls.some((c) => c.method === "terminal.keys")).toBe(false);
 });
 
-test("a put past herdr-core's own cap says files, not images", async () => {
+test("a put past herdr-core's own cap names the cap, for an agent on another machine", async () => {
   const { a } = scoped([]);
   let message = "";
   try { await a.putImage("hc.t7", "x.pdf", new Uint8Array(8 * 1024 * 1024 + 1)); } catch (err) { message = String(err); }
-  expect(message).toContain("files sent to an app agent are limited to 8 MB");
+  expect(message).toContain("files sent to an agent on another machine are limited to 8 MB");
+});
+
+test("the route's early remote cap is herdr-core's own put cap", () => {
+  // Two constants because the route must not import herdr-core; this is what
+  // keeps them from drifting apart.
+  expect(MAX_REMOTE_UPLOAD_BYTES).toBe(MAX_PUT_BYTES);
 });
