@@ -44,8 +44,31 @@ export interface RelayConn {
 /** The minimum of Bun's `ServerWebSocket` the relay uses. */
 export interface RelayWs {
   data: { relay?: RelayConn };
-  sendBinary(b: Uint8Array): unknown;
+  /** Bun: bytes sent (>0), -1 queued under backpressure, 0 dropped. */
+  sendBinary(b: Uint8Array): number;
+  /** Bytes Bun still holds for this socket. */
+  getBufferedAmount(): number;
   close(code?: number, reason?: string): void;
+}
+
+/** How often the relay looks at the send buffer while it waits for it to empty. */
+const DRAIN_POLL_MS = 10;
+/** The longest a child-side close waits for the send buffer before closing anyway. */
+export const CLOSE_DRAIN_LIMIT_MS = 5000;
+
+/**
+ * Resolves once Bun's send buffer for `ws` is empty, `stop()` says to give up,
+ * or `limitMs` passes. Polled rather than wired to Bun's `drain` event: the
+ * wait is rare (a slow reader, or a close), and polling keeps the relay's
+ * handler set to the three the dispatcher already routes.
+ */
+async function drained(ws: RelayWs, stop: () => boolean, limitMs = Infinity): Promise<boolean> {
+  const until = Date.now() + limitMs;
+  while (ws.getBufferedAmount() > 0) {
+    if (stop() || Date.now() >= until) return false;
+    await Bun.sleep(DRAIN_POLL_MS);
+  }
+  return true;
 }
 
 /** The fixed argv. `session` is null for herdr-core's default session. */
@@ -101,10 +124,20 @@ export function relaySocket(o: {
       // whole output would stall it. Stops early only when the SOCKET is gone;
       // a child that exited still has its last bytes in the pipe, and those
       // are often the error the remote hc needs.
+      //
+      // Backpressure: -1 means Bun queued the frame because the reader is
+      // slow. The pump then waits for that queue to empty before reading the
+      // child again, so a slow phone slows herdr-core down rather than growing
+      // the server's buffer without bound. 0 means Bun dropped the frame.
       const pumped = (async () => {
         for await (const chunk of child.stdout) {
           if (conn.closed) break;
-          ws.sendBinary(chunk);
+          const sent = ws.sendBinary(chunk);
+          if (sent === 0) {
+            o.log("relay: the socket dropped a frame from herdr-core connect; stopping the output");
+            break;
+          }
+          if (sent === -1) await drained(ws, () => conn.closed);
         }
       })().catch((err) => o.log(`relay: reading herdr-core connect failed (${String(err)})`));
 
@@ -115,6 +148,14 @@ export function relaySocket(o: {
           o.log(`relay: herdr-core connect exited with ${code}`);
           await pumped;
           if (conn.closed) return;
+          // Bun's close() does not flush the send buffer: frames still queued
+          // would be dropped and the client would see 1006 instead of the
+          // child's last output, which is often its error.
+          const empty = await drained(ws, () => conn.closed, CLOSE_DRAIN_LIMIT_MS);
+          if (conn.closed) return;
+          if (!empty) {
+            o.log(`relay: closing with ${ws.getBufferedAmount()} bytes unsent after ${CLOSE_DRAIN_LIMIT_MS}ms`);
+          }
           conn.closed = true;
           ws.close(code === 0 ? 1000 : 1011, `herdr-core connect exited with ${code}`);
         },

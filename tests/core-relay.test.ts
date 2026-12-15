@@ -51,7 +51,8 @@ function fakeWs() {
   const closes: Array<{ code?: number; reason?: string }> = [];
   const ws: RelayWs = {
     data: { relay: { child: null, closed: false } as RelayConn },
-    sendBinary: (b) => { sent.push(b); },
+    sendBinary: (b) => { sent.push(b); return b.byteLength; },
+    getBufferedAmount: () => 0,
     close: (code, reason) => { closes.push({ code, reason }); },
   };
   return { ws, sent, closes };
@@ -155,7 +156,7 @@ test("a clean exit closes 1000", async () => {
 test("output written just before the child exits is sent before the socket closes", async () => {
   const s = setup();
   const order: string[] = [];
-  s.ws.sendBinary = (b) => { s.sent.push(b); order.push("send"); };
+  s.ws.sendBinary = (b) => { s.sent.push(b); order.push("send"); return b.byteLength; };
   s.ws.close = (code, reason) => { s.closes.push({ code, reason }); order.push("close"); };
   s.relay.open(s.ws);
   s.f.emit(new TextEncoder().encode("error: version mismatch\n"));
@@ -163,4 +164,33 @@ test("output written just before the child exits is sent before the socket close
   await Bun.sleep(5);
   expect(order).toEqual(["send", "close"]);
   expect(new TextDecoder().decode(s.sent[0])).toBe("error: version mismatch\n");
+});
+
+test("a child-side close waits for the send buffer to empty", async () => {
+  const s = setup();
+  let buffered = 100;
+  s.ws.getBufferedAmount = () => buffered;
+  s.relay.open(s.ws);
+  s.f.exit(0);
+  await Bun.sleep(30);
+  expect(s.closes).toEqual([]);
+  buffered = 0;
+  await Bun.sleep(30);
+  expect(s.closes).toEqual([{ code: 1000, reason: "herdr-core connect exited with 0" }]);
+});
+
+test("under backpressure the pump waits for the buffer before reading the child again", async () => {
+  const s = setup();
+  let buffered = 0;
+  s.ws.sendBinary = (b) => { s.sent.push(b); buffered = 100; return -1; };
+  s.ws.getBufferedAmount = () => buffered;
+  s.relay.open(s.ws);
+  s.f.emit(new Uint8Array([1]));
+  await Bun.sleep(5);
+  s.f.emit(new Uint8Array([2]));
+  await Bun.sleep(30);
+  expect(s.sent.map((b) => [...b])).toEqual([[1]]);
+  buffered = 0;
+  await Bun.sleep(30);
+  expect(s.sent.map((b) => [...b])).toEqual([[1], [2]]);
 });

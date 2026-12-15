@@ -389,3 +389,55 @@ test("the MAIN listener's app has no /api/core: 404", async () => {
   const res = await app.request("/api/core");
   expect(res.status).toBe(404);
 });
+
+/**
+ * Bun's `ws.close()` does not flush the socket's send buffer: frames queued by
+ * `sendBinary` just before it are dropped and the client sees 1006. So a child
+ * that writes a lot and exits at once is the case that loses herdr-core's last
+ * output. 4 MiB with a reader that stalls once is what overflows the kernel's
+ * loopback buffers into Bun's own; 1 MiB fits in the kernel and passes even
+ * without the fix. The client is a real `WebSocket` in a separate `bun` process — this
+ * process's global may be happy-dom's (tests/support/dom.ts).
+ */
+test("4 MiB written by a child that exits at once all reaches a real client before a normal close", async () => {
+  const TOTAL = 4 << 20;
+  const socket = relaySocket({
+    argv: () => ["/x/herdr-core", "connect"],
+    spawn: () => {
+      let exit!: (c: number) => void;
+      const exited = new Promise<number>((r) => { exit = r; });
+      return {
+        stdin: { write() {}, flush() {}, end() {} },
+        stdout: {
+          async *[Symbol.asyncIterator]() {
+            for (let sent = 0; sent < TOTAL; sent += 64 * 1024) yield new Uint8Array(64 * 1024).fill(7);
+            exit(0);
+          },
+        },
+        exited,
+        kill: () => exit(143),
+      };
+    },
+    log: () => {},
+  });
+  const r = startTailnetListener({
+    app: { fetch: () => new Response("app") }, websocket: { message() {} }, port: 0, login: LOGIN,
+    publicHosts: () => [], relay: { enabled: true, socket },
+  });
+  if (!r.ok) throw new Error(r.error);
+  stops.push(r.stop);
+  const client = `
+    const ws = new WebSocket("ws://127.0.0.1:${r.port}/api/core", { headers: { "Tailscale-User-Login": "${LOGIN}" } });
+    ws.binaryType = "arraybuffer";
+    let got = 0;
+    // A slow reader: stall once on the first frame, so the server's send
+    // buffer is full when the child exits.
+    ws.onmessage = (e) => { if (got === 0) { const t = Date.now() + 300; while (Date.now() < t) {} } got += e.data.byteLength; };
+    ws.onclose = (e) => { console.log(JSON.stringify({ got, code: e.code })); process.exit(0); };
+    setTimeout(() => { console.log(JSON.stringify({ got, code: "timeout" })); process.exit(1); }, 10000);
+  `;
+  const proc = Bun.spawn([process.execPath, "-e", client], { stdout: "pipe", stderr: "inherit" });
+  const out = await new Response(proc.stdout).text();
+  await proc.exited;
+  expect(JSON.parse(out.trim())).toEqual({ got: TOTAL, code: 1000 });
+});
