@@ -36,7 +36,8 @@ export function coreSocketUrl(url: string): string {
 export interface PipeOptions {
   url: string;
   stdin: ReadableStream<Uint8Array>;
-  stdout: (b: Uint8Array) => void;
+  /** Resolves when the bytes are handed on; writes are serialised and awaited before exit. */
+  stdout: (b: Uint8Array) => Promise<void> | void;
   stderr: (s: string) => void;
   WebSocketImpl?: typeof WebSocket;
 }
@@ -87,6 +88,8 @@ export async function runPipe(o: PipeOptions): Promise<number> {
     clearTimeout(quiet);
     quiet = setTimeout(() => ws.close(1000, "stdin ended"), QUIET_AFTER_STDIN_MS);
   };
+  let writes: Promise<void> = Promise.resolve();
+  let writeFailed: string | undefined;
   const reader = o.stdin.getReader();
 
   return new Promise<number>((resolve) => {
@@ -94,9 +97,17 @@ export async function runPipe(o: PipeOptions): Promise<number> {
       if (done) return;
       done = true;
       clearTimeout(quiet);
-      if (line !== undefined) o.stderr(line);
-      reader.cancel().catch(() => undefined);
-      resolve(code);
+      // Everything the socket delivered must reach stdout before the result.
+      writes.then(() => {
+        if (writeFailed !== undefined) {
+          o.stderr(`paddock pipe: writing stdout failed: ${writeFailed}`);
+          code = 1;
+        } else if (line !== undefined) o.stderr(line);
+        return reader.cancel();
+      }).catch((e: unknown) => {
+        o.stderr(`paddock pipe: closing stdin failed: ${e instanceof Error ? e.message : String(e)}`);
+        code = 1;
+      }).then(() => resolve(code));
     };
 
     const pump = async (): Promise<void> => {
@@ -121,7 +132,15 @@ export async function runPipe(o: PipeOptions): Promise<number> {
     };
     ws.onmessage = (e) => {
       if (typeof e.data === "string") return; // the relay speaks binary only
-      o.stdout(new Uint8Array(e.data as ArrayBuffer));
+      const b = new Uint8Array(e.data as ArrayBuffer);
+      writes = writes.then(async () => {
+        if (writeFailed !== undefined) return;
+        try {
+          await o.stdout(b);
+        } catch (err) {
+          writeFailed = err instanceof Error ? err.message : String(err);
+        }
+      });
       armQuietClose();
     };
     ws.onerror = () => {

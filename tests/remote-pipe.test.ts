@@ -147,3 +147,46 @@ test("a URL that is not http(s) is exit 1 with the one line, no socket opened", 
   expect(code).toBe(1);
   expect(c.err).toEqual(["paddock pipe: ftp://h is not an http(s) URL"]);
 });
+
+test("a slow stdout sink still receives all 4 MiB the server sent before runPipe resolves", async () => {
+  const frame = new Uint8Array(64 * 1024).fill(7);
+  const server = Bun.serve<undefined>({
+    port: 0,
+    fetch(req, srv) { return srv.upgrade(req) ? undefined : new Response("no", { status: 400 }); },
+    websocket: {
+      open(ws) {
+        for (let i = 0; i < 64; i++) ws.send(frame);
+        // Bun drops what is still queued if it closes at once; let it flush.
+        setTimeout(() => ws.close(1000, "done"), 300);
+      },
+      message() {},
+    },
+  });
+  servers.push(server);
+  let got = 0;
+  const err: string[] = [];
+  const code = await runPipe({
+    url: `http://127.0.0.1:${server.port}`, stdin: new ReadableStream({ start() {} }),
+    stdout: async (b) => { await new Promise((r) => setTimeout(r, 5)); got += b.length; },
+    stderr: (s) => { err.push(s); },
+  });
+  expect(code).toBe(0);
+  expect(got).toBe(4 * 1024 * 1024);
+  expect(err).toEqual([]);
+});
+
+test("a failing stdout sink is exit 1 with one line", async () => {
+  const server = Bun.serve<undefined>({
+    port: 0,
+    fetch(req, srv) { return srv.upgrade(req) ? undefined : new Response("no", { status: 400 }); },
+    websocket: { open(ws) { ws.send(new Uint8Array(4)); ws.close(1000, "done"); }, message() {} },
+  });
+  servers.push(server);
+  const err: string[] = [];
+  const code = await runPipe({
+    url: `http://127.0.0.1:${server.port}`, stdin: new ReadableStream({ start() {} }),
+    stdout: () => { throw new Error("EPIPE"); }, stderr: (s) => { err.push(s); },
+  });
+  expect(code).toBe(1);
+  expect(err).toEqual(["paddock pipe: writing stdout failed: EPIPE"]);
+});

@@ -268,7 +268,9 @@ if (command === "pipe") {
   }
   process.exit(await runPipe({
     url, stdin: Bun.stdin.stream(),
-    stdout: (b) => { process.stdout.write(b); },
+    stdout: (b) => new Promise<void>((res, rej) => {
+      process.stdout.write(b, (err) => (err ? rej(err) : res()));
+    }),
     stderr: warn,
   }));
 }
