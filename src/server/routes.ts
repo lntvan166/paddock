@@ -35,12 +35,14 @@ import { kindFor, MAX_FILE_BYTES } from "@server/files/kinds";
 import { resolveOpenable } from "@server/files/path";
 import { errorCode } from "@server/startup-errors";
 import type { FileStore } from "@server/files/store";
+import type { RemoteOutcome } from "@server/remote/sleep";
 import {
   isMachineScope,
   isNavKey,
   type Agent,
   type AgentCommand, UsageReport,
   type HealthBody,
+  type RemoteActionResult,
   type NotifyTrigger,
   type SettingsPatch,
   type MachineInfo,
@@ -810,6 +812,15 @@ export interface AppDeps {
   home?: string;
   /** The delta tap bridge waits sleep on. Absent → `/mcp` is not served. */
   watch?: AgentWatch;
+  /**
+   * Sleep and Wake for the remote in `remote.json` (`remote/sleep.ts`). Takes
+   * nothing from the request: the machine and url come from that file alone.
+   * The demo passes a shim that refuses; absent, the routes 404.
+   */
+  remote?: {
+    sleep(): Promise<RemoteOutcome>;
+    wake(): Promise<RemoteOutcome>;
+  };
 }
 
 /**
@@ -955,6 +966,26 @@ export function createApp(deps: AppDeps) {
   // No authentication middleware. Cloudflare Access is the only gate — see
   // docs/decisions.md before adding one.
   app.get("/api/health", (c) => c.json(deps.health()));
+
+  // Sleep / Wake the remote machine. No body and no query: the client picks
+  // nothing, the server acts on `remote.json`. A thrown error (the demo's
+  // refusal, an hc that would not start) is answered, never swallowed.
+  if (deps.remote) {
+    const remote = deps.remote;
+    for (const [verb, act] of [["sleep", () => remote.sleep()], ["wake", () => remote.wake()]] as const) {
+      app.post(`/api/remote/${verb}`, async (c) => {
+        let out: RemoteOutcome;
+        try {
+          out = await act();
+        } catch (err) {
+          return c.json({ ok: false, detail: detailOf(err) }, 502);
+        }
+        if (out.ok) return c.json({ ok: true, state: out.state } satisfies RemoteActionResult);
+        warn(`paddock: remote ${verb} refused: ${out.detail}`);
+        return c.json({ ok: false, detail: out.detail } satisfies RemoteActionResult, out.status);
+      });
+    }
+  }
 
   // An ETag so a desktop client can poll cheaply: the body is hashed, and a
   // matching `If-None-Match` gets a 304 with no body. The phone never sends

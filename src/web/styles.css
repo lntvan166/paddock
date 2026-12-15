@@ -5011,3 +5011,30 @@ body {
 .machine-toggle { margin: 0.5rem 0 0.75rem; }
 [data-space-row] .origin-mark,
 .space-screen-head .origin-mark { flex: none; margin-right: 0; }
+
+/* The remote machine's Sleep / Wake row, under the machine switch. Existing
+   tokens only: the name reads as text, the state as a quiet word, the refusal
+   as one muted line. */
+.remote-row { margin: 0.5rem 0 0.75rem; padding: 0 var(--gutter); }
+.remote-row-line {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.remote-name {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.remote-state {
+  color: var(--fg-dim);
+  font-size: var(--t-md);
+}
+.remote-row-line .btn { margin-left: auto; flex: none; }
+.remote-error {
+  margin: 0.25rem 0 0;
+  color: var(--fg-dim);
+  font-size: var(--t-md);
+}

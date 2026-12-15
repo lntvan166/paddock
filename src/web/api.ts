@@ -1,7 +1,7 @@
 import type { Origin } from "@shared/origin";
 import type {
   ActionResult, AgentCommand, CloseSpaceResult, CloseTabResult, CreateSpaceResult, CreateTabResult,
-  HarnessesResult, HealthBody, HistoryResult, KeyResult, NavKey, OutputResult,
+  HarnessesResult, HealthBody, RemoteActionResult, HistoryResult, KeyResult, NavKey, OutputResult,
   PaneOutput, ParsedPrompt, RenderMode, SpaceTree, StartAgentResult, UsageReport,
 } from "@shared/types";
 
@@ -697,6 +697,22 @@ export async function fetchHealth(f: Fetch = fetch): Promise<HealthBody> {
     throw new RequestFailed(res.status, detail ?? `request failed: ${res.status}`);
   }
   return (await res.json()) as HealthBody;
+}
+
+/**
+ * Sleep or Wake the remote machine (`remote.json` on the server). A POST with
+ * NO body: the client chooses nothing — which machine and which URL are the
+ * server's to know. A refusal rejects with its `detail`.
+ */
+export async function remoteAction(
+  verb: "sleep" | "wake", f: Fetch = fetch,
+): Promise<Extract<RemoteActionResult, { ok: true }>> {
+  const res = await f(`/api/remote/${verb}`, { method: "POST" });
+  if (!res.ok) {
+    const detail = await detailFrom(res);
+    throw new RequestFailed(res.status, detail ?? `request failed: ${res.status}`);
+  }
+  return (await res.json()) as Extract<RemoteActionResult, { ok: true }>;
 }
 
 export async function fetchHarnessKinds(f: Fetch = fetch): Promise<HarnessesResult> {

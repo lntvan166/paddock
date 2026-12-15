@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "@server/routes";
 import { createDemoSource, DemoSource, DEMO_HOST_ID, demoJournalPage, demoSessionFor, seedDemo } from "@server/demo";
-import { demoActions, demoTree } from "@server/demo-actions";
+import { demoActions, demoRemote, demoTree } from "@server/demo-actions";
 import {
   HerdrStream,
   ProtocolMismatchError,
@@ -41,6 +41,7 @@ import { startTailnetListener, tailnetHosts } from "@server/tailscale/listener";
 import { runTailscale, runTailscaleOff } from "@server/tailscale/command";
 import { spawnRun } from "@server/lifecycle/service/run";
 import { resolvePaddockPath, runRemoteAdd, runRemoteRm } from "@server/remote/command";
+import { createRemoteStatus, sleepRemote, wakeRemote } from "@server/remote/sleep";
 import { runAttach } from "@server/remote/attach";
 import { runPipe } from "@server/remote/pipe";
 import { buildIdFrom } from "@server/build-id";
@@ -1325,6 +1326,30 @@ const screenStream = new ScreenStream({
 // health thunk reads it, so it never claims a listener that failed to bind.
 let remoteTerminals = false;
 
+// The remote `paddock remote add` registered (`remote.json`), for health and
+// the Sleep / Wake routes. Not in --demo: its config dir is a fresh empty one,
+// and a demo must never run `hc machine rm` or `add` — its routes refuse.
+const remoteWarn = (m: string) => console.warn(`paddock: ${m}`);
+const remoteStatus = DEMO ? null : createRemoteStatus({ run: spawnRun, configDir: CONFIG_DIR, warn: remoteWarn });
+void remoteStatus?.refresh().catch((e) => remoteWarn(`[remote] cannot read the remote's state: ${(e as Error).message}`));
+const remoteActions = DEMO ? demoRemote() : {
+  async sleep() {
+    const out = await sleepRemote({ run: spawnRun, configDir: CONFIG_DIR, warn: remoteWarn });
+    // Re-read now, so the health the client fetches next says what just happened.
+    await remoteStatus?.refresh();
+    return out;
+  },
+  async wake() {
+    const out = await wakeRemote({
+      run: spawnRun, fetch, configDir: CONFIG_DIR,
+      paddockPath: resolvePaddockPath(Bun.which("paddock"), process.execPath),
+      log: (m) => console.info(`paddock: ${m}`), warn: remoteWarn,
+    });
+    await remoteStatus?.refresh();
+    return out;
+  },
+};
+
 const appDeps = {
   store,
   watch,
@@ -1448,7 +1473,9 @@ const appDeps = {
     // herdrConnected reads the stream: a copy can go stale and then lie.
     schemaWarning: shapeSummary(supervisor?.shape ?? { kind: "unknown" }),
     remoteTerminals,
+    remote: remoteStatus?.current() ?? null,
   }),
+  remote: remoteActions,
   staticDir: process.env.PADDOCK_STATIC_DIR ?? "dist",
 };
 

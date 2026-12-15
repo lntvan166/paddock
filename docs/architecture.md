@@ -217,7 +217,7 @@ records the measurements they rest on.
 | `herdr-core/app-socket.ts` | The running app's command socket. Used only to rename spaces and tabs. |
 | `herdr-core/relay.ts` | `/api/core`: one `herdr-core connect` child per WebSocket, bytes piped both ways untouched. The argv is fixed before the socket opens: always `herdr-core connect`, no `--session`, because paddock watches herdr-core's default session (`locateCoreSocket` never reads `HC_SESSION`); the child runs with `HC_SESSION` taken out of its env (`relayEnv`) so it attaches to that same session. With `PADDOCK_HC_SOCKET` set paddock reads a core `herdr-core connect` cannot be pointed at, so the relay is disabled (`relayBlockedBy`): one INFO line at startup, and `/api/core` answers `403` with that reason. Nothing a client sends is ever read as a command. Waits for the send buffer under backpressure and before closing, so herdr-core's last output (often its error) reaches the client. Mounted by `tailscale/listener.ts` only, behind the identity gate, and only when `tailscale.json` has `remoteTerminals: true`; otherwise `403` naming `paddock tailscale --allow-remote-terminals`. Decision 38. |
 | `remote/pipe.ts` | `paddock pipe <url>`, the command `hc machine add --via` runs on the desktop: stdin to `<url>/api/core`, binary frames to stdout, nothing else on stdout. Diagnostics are one line on stderr; it sends no `Origin`, so the relay can tell it from a browser page. |
-| `remote/command.ts` | `paddock remote add <url> [--name]` and `rm`: checks the remote's `/api/health` (`remoteTerminals`, and its herdr-core version against the local `hc`), registers it as an hc machine (a full Herdr machine since 0.18.3) whose `--via` is `paddock pipe <url>` (replacing a same-named machine only when `relayMachines` says it is a paddock relay; refusing a URL with a path, query or fragment), and writes `remote.json` (`{url, machine}`) in paddock's config dir for the `paddock-remote` mod. `rm` undoes both. |
+| `remote/command.ts` | `paddock remote add <url> [--name]` and `rm`: checks the remote's `/api/health` (`remoteTerminals`, and its herdr-core version against the local `hc`), registers it as an hc machine (a full Herdr machine since 0.18.3) whose `--via` is `paddock pipe <url>` (replacing a same-named machine only when `relayMachines` says it is a paddock relay; refusing a URL with a path, query or fragment), and writes `remote.json` (`{url, machine}`) in paddock's config dir for the `paddock-remote` mod. `rm` undoes both. `remote/sleep.ts` is Sleep / Wake for the PWA (routes below) and `health.remote`. |
 | `herdr-core/tree.ts` | The app's spaces and tabs for the Spaces screen, named from the app's layout document, which is read and never written. |
 | `actions-by-origin.ts` | One `HerdrActions` over both backends, routed by id: a core id (`hc.…`) goes to the core, anything else to terminal herdr. Knows neither backend. |
 | `spaces-read.ts` | The Spaces read over both backends, each side failing on its own. Knows neither backend. |
@@ -331,6 +331,8 @@ made the request. No correlation id, no round trip through the hub.
 | `POST /api/panes/:id/output` | The screen of a pane with NO agent. Its own route because the store cannot validate the id; the tree is the authority. |
 | `POST /api/panes/:id/text` | Type into such a pane, and with `submit: true` also press Enter — `pane.send_text` does not submit, so without that a Send button typed a command and ran nothing. |
 | `POST /api/panes/:id/key` | One nav key to such a pane, behind the same closed allowlist as the agent side. |
+| `POST /api/remote/sleep` | Forget the remote `remote.json` names (`hc machine rm <machine> --json`, `remote/sleep.ts`); its terminals keep running there. No body, no query: the client chooses nothing. Only a paddock relay machine is removed (`409` otherwise); one hc no longer lists, or an "unknown machine" answer, is already asleep. No `remote.json`: `404` naming `paddock remote add <url>`. Refused in `--demo`. |
+| `POST /api/remote/wake` | Register that remote again through `runRemoteAdd` itself, with the url and name from `remote.json` (health check, relay-only replace rule, same `--via`). Its one-line refusal comes back as a non-2xx `detail`. No body. Refused in `--demo`. |
 | `GET /api/core` (WebSocket) | The herdr-core relay (`herdr-core/relay.ts`). **Tailnet listener only**, after the identity gate, and only with `remoteTerminals: true` in `tailscale.json`; off is a `403` whose `detail` names `paddock tailscale --allow-remote-terminals`. A foreign `Origin` is refused. The client gets the whole herdr-core API of this machine, which is why it is opt-in and CLI-only. Frames up to 1 MiB on that listener. No query string. |
 
 `GET /api/agents` (the list itself, not an action) carries an `ETag`, a
@@ -338,7 +340,12 @@ SHA-1 of the body, and answers a matching `If-None-Match` with a bodiless
 `304`. The `paddock-remote` mod polls with it every few seconds; the phone
 never sends the header and sees no change. `/api/health` reports
 `remoteTerminals` (whether this machine relays `/api/core`) beside the core's
-version, which `paddock remote add` compares with the local `hc`.
+version, which `paddock remote add` compares with the local `hc`, and
+`remote`: `{machine, state}` for the machine in `remote.json` (hc's state for
+it, `asleep` when hc no longer lists it, `unreachable` when `hc machine ls`
+fails, logged once), or `null` with no `remote.json`. Read from a 5 s cache
+(`createRemoteStatus`) so health stays cheap; Sleep and Wake re-read it before
+answering. The Agents screen's `RemoteRow` draws it under the machine switch.
 
 A pane route answers `404` for an unknown pane and `409` for a pane that has
 an agent — pointing at the agent route — and both are deliberate outcomes

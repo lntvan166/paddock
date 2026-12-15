@@ -138,6 +138,17 @@ function refuse(): never {
   throw new Error("this is the demo — paddock has no herdr here, so nothing was sent");
 }
 
+/**
+ * Sleep and Wake for a remote machine, refused like every other demo write:
+ * a demo must never run `hc machine rm` or `add` on the operator's machine.
+ */
+export function demoRemote(): { sleep(): Promise<never>; wake(): Promise<never> } {
+  return {
+    async sleep() { refuse(); },
+    async wake() { refuse(); },
+  };
+}
+
 export function demoActions(): HerdrActions {
   return {
     async readOutput(target) {

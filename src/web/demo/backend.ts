@@ -212,6 +212,9 @@ function demoHealth(): HealthBody {
     app: { running: true },
     schemaWarning: null,
     remoteTerminals: false,
+    // An invented remote, so the Agents screen's Sleep / Wake row renders;
+    // both of its POSTs are refused below like every other demo write.
+    remote: { machine: "build-box", state: "connected" },
   };
 }
 
@@ -309,6 +312,7 @@ function handle(url: string, body: Record<string, unknown>, method: string, uplo
     return json(demoSettings());
   }
   if (path.endsWith("/api/health")) return json(demoHealth());
+  if (path.endsWith("/api/remote/sleep") || path.endsWith("/api/remote/wake")) return refuse();
   // Invented numbers, reset times counted from now, so the strip over the
   // list has something true-shaped to show and nothing of anyone's account.
   if (path.endsWith("/api/usage")) {

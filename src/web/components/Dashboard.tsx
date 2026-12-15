@@ -10,6 +10,7 @@ import { Finding, HostHeader } from "@web/components/HostHeader";
 import { InstallHint } from "@web/components/InstallHint";
 import { MachineToggle } from "@web/components/MachineToggle";
 import { QuickAdd } from "@web/components/QuickAdd";
+import { RemoteRow } from "@web/components/RemoteRow";
 import { ReleaseBanner } from "@web/components/ReleaseBanner";
 import {
   groupAgents, mirrorGroups, SECTION_ORDER, SECTION_TITLES, SectionHeader, unmirrored,
@@ -126,6 +127,7 @@ export function Dashboard({ active = true }: { active?: boolean }) {
           <UsageStrip />
           {local.length > 0 && <Finding agents={local} now={now} />}
           <MachineToggle agents={agents} />
+          <RemoteRow />
 
           {SECTION_ORDER.map((key) => {
             const list = groups[key];

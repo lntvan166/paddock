@@ -122,7 +122,7 @@ test("/api/health reports core state", async () => {
   const health = () => ({
     ok: true, hostId: "dev-box", agents: store.snapshot().length, clients: 0, herdrConnected: true,
     core: sup.health(), app: null, lastEventAt: null, lastNotifyError: null, version: "0.0.0-dev",
-    latestKnown: null, managedBy: null, herdrProtocol: null, schemaWarning: null, remoteTerminals: false,
+    latestKnown: null, managedBy: null, herdrProtocol: null, schemaWarning: null, remoteTerminals: false, remote: null,
   });
   const app = createApp({ store, hub: new Hub(), health });
   const get = async () => (await (await app.request("/api/health")).json()).core;

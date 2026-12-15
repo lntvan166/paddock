@@ -338,3 +338,21 @@ test("the browser demo takes an attachment as the real route does, writing nothi
     (globalThis as { WebSocket?: unknown }).WebSocket = savedWebSocket;
   }
 });
+
+test("the browser demo shows an invented remote and refuses Sleep and Wake", async () => {
+  const savedFetch = globalThis.fetch;
+  const savedWebSocket = (globalThis as { WebSocket?: unknown }).WebSocket;
+  try {
+    installDemoBackend();
+    const health = await (await fetch("/api/health")).json();
+    expect(health.remote).toEqual({ machine: "build-box", state: "connected" });
+    for (const verb of ["sleep", "wake"]) {
+      const res = await fetch(`/api/remote/${verb}`, { method: "POST" });
+      expect(res.ok).toBe(false);
+      expect((await res.json()).detail).toContain("this is the demo");
+    }
+  } finally {
+    globalThis.fetch = savedFetch;
+    (globalThis as { WebSocket?: unknown }).WebSocket = savedWebSocket;
+  }
+});

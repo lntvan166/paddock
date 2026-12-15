@@ -866,7 +866,24 @@ export interface HealthBody {
    * `lastNotifyError`: a dropped field must be a type error.
    */
   remoteTerminals: boolean;
+  /**
+   * The remote `paddock remote add` registered here (`remote.json`), and its hc
+   * machine's state; `asleep` when hc no longer lists it (Sleep forgot it).
+   * `null` when no remote is set. Required, like `lastNotifyError`.
+   */
+  remote: RemoteHealth | null;
 }
+
+/** What hc says of the remote machine, plus `asleep`: not registered at all. */
+export type RemoteMachineState = "connected" | "asleep" | "connecting" | "unreachable" | "needs_login";
+
+export interface RemoteHealth {
+  machine: string;
+  state: RemoteMachineState;
+}
+
+/** `POST /api/remote/sleep` and `/wake`. Neither takes a body. */
+export type RemoteActionResult = { ok: true; state: "asleep" | "connected" } | { ok: false; detail: string };
 
 export const SECTION_ORDER = ["needs-you", "ready-unseen", "working", "idle"] as const;
 export type Section = (typeof SECTION_ORDER)[number];
