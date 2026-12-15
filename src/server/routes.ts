@@ -956,9 +956,22 @@ export function createApp(deps: AppDeps) {
   // docs/decisions.md before adding one.
   app.get("/api/health", (c) => c.json(deps.health()));
 
-  app.get("/api/agents", (c) =>
-    c.json({ hostId: deps.store.hostId, agents: deps.store.snapshot() }),
-  );
+  // An ETag so a desktop client can poll cheaply: the body is hashed, and a
+  // matching `If-None-Match` gets a 304 with no body. The phone never sends
+  // the header, so for it nothing changes.
+  app.get("/api/agents", (c) => {
+    const body = JSON.stringify({ hostId: deps.store.hostId, agents: deps.store.snapshot() });
+    const hasher = new Bun.CryptoHasher("sha1");
+    hasher.update(body);
+    const etag = `"${hasher.digest("hex")}"`;
+    if (c.req.header("if-none-match") === etag) {
+      return new Response(null, { status: 304, headers: { ETag: etag } });
+    }
+    return new Response(body, {
+      status: 200,
+      headers: { "Content-Type": "application/json", ETag: etag },
+    });
+  });
 
   /**
    * The whole herdr session, read on demand.

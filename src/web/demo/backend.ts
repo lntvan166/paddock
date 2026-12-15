@@ -188,6 +188,7 @@ function demoHealth(): HealthBody {
     core: { connected: true, lastEventAt: Date.now(), generation: 1, version: null, detail: null },
     app: { running: true },
     schemaWarning: null,
+    remoteTerminals: false,
   };
 }
 

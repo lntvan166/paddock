@@ -19,7 +19,7 @@ function app(
       clients: hub.clientCount, herdrConnected: over.herdrConnected ?? true,
       lastEventAt: over.lastEventAt ?? null,
       lastNotifyError: over.lastNotifyError ?? null,
-      version: "0.0.0-dev", latestKnown: null, herdrProtocol: null, core: { connected: false, lastEventAt: null, generation: null, version: null, detail: null }, app: null, schemaWarning: null,
+      version: "0.0.0-dev", latestKnown: null, herdrProtocol: null, core: { connected: false, lastEventAt: null, generation: null, version: null, detail: null }, app: null, schemaWarning: null, remoteTerminals: false,
       managedBy: over.managedBy ?? null,
     }),
   });
@@ -74,4 +74,29 @@ test("GET /api/health reports which package manager owns the install", async () 
 test("GET /api/health reports null when nothing owns the install", async () => {
   const body = await (await app({}).request("/api/health")).json();
   expect(body.managedBy).toBeNull();
+});
+
+test("GET /api/health says remote terminals are off by default", async () => {
+  const body = await (await app().request("/api/health")).json();
+  expect(body.remoteTerminals).toBe(false);
+});
+
+test("GET /api/agents carries an ETag and answers 304 to a matching If-None-Match", async () => {
+  const store = new AgentStore("dev-box");
+  const hub = new Hub();
+  const a = createApp({ store, hub, health: () => ({}) as never });
+  const first = await a.request("/api/agents");
+  const etag = first.headers.get("etag");
+  expect(etag).toMatch(/^"[0-9a-f]{40}"$/);
+
+  const again = await a.request("/api/agents", { headers: { "If-None-Match": etag! } });
+  expect(again.status).toBe(304);
+  expect(await again.text()).toBe("");
+
+  store.replaceAll([{
+    id: "w1:p1", name: "api-refactor", agent: "claude", state: "working",
+  } as never], 1_700_000_000_000, "herdr" as never);
+  const changed = await a.request("/api/agents", { headers: { "If-None-Match": etag! } });
+  expect(changed.status).toBe(200);
+  expect(changed.headers.get("etag")).not.toBe(etag);
 });

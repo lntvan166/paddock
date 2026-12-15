@@ -1250,6 +1250,10 @@ const screenStream = new ScreenStream({
   },
 });
 
+// True only once the tailnet listener is up with the relay enabled; the
+// health thunk reads it, so it never claims a listener that failed to bind.
+let remoteTerminals = false;
+
 const appDeps = {
   store,
   watch,
@@ -1372,6 +1376,7 @@ const appDeps = {
     // Read from the supervisor rather than cached here, for the same reason
     // herdrConnected reads the stream: a copy can go stale and then lie.
     schemaWarning: shapeSummary(supervisor?.shape ?? { kind: "unknown" }),
+    remoteTerminals,
   }),
   staticDir: process.env.PADDOCK_STATIC_DIR ?? "dist",
 };
@@ -1442,6 +1447,7 @@ if (command === "serve" && serviceKindOf(process.env) !== undefined) {
     });
     if (tailnet.ok) {
       console.info(`tailscale: listening on 127.0.0.1:${tailnet.port} for https://${cfg.host} (allows ${cfg.login})`);
+      remoteTerminals = cfg.remoteTerminals;
       console.info(`tailscale: remote terminals (/api/core) are ${cfg.remoteTerminals ? "on" : "off"}`);
     } else {
       warn(

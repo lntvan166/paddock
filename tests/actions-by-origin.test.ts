@@ -158,7 +158,7 @@ function route(actions: HerdrActions, a: Agent = agent()) {
   store.replaceAll([a], NOW, a.origin);
   const app = createApp({
     store, hub: new Hub({ now: () => NOW }), actions, now: () => NOW,
-    health: () => ({ ok: true, hostId: "dev-box", agents: 1, clients: 0, herdrConnected: true, lastEventAt: NOW, lastNotifyError: null, version: "0.0.0-dev", latestKnown: null, managedBy: null, herdrProtocol: null, core: { connected: false, lastEventAt: null, generation: null, version: null, detail: null }, app: null, schemaWarning: null }),
+    health: () => ({ ok: true, hostId: "dev-box", agents: 1, clients: 0, herdrConnected: true, lastEventAt: NOW, lastNotifyError: null, version: "0.0.0-dev", latestKnown: null, managedBy: null, herdrProtocol: null, core: { connected: false, lastEventAt: null, generation: null, version: null, detail: null }, app: null, schemaWarning: null, remoteTerminals: false }),
   });
   return (path: string, body: object) => app.request(path, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),

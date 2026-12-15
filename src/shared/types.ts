@@ -842,6 +842,13 @@ export interface HealthBody {
    * you cannot conclude a field is gone from zero rows. See `herdr/shape.ts`.
    */
   schemaWarning: string | null;
+  /**
+   * True only while the tailnet listener is running with the `/api/core`
+   * relay enabled. `paddock remote add` reads it to tell a desktop operator
+   * whether this host can serve remote terminals. Required, like
+   * `lastNotifyError`: a dropped field must be a type error.
+   */
+  remoteTerminals: boolean;
 }
 
 export const SECTION_ORDER = ["needs-you", "ready-unseen", "working", "idle"] as const;
