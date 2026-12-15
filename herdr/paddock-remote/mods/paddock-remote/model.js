@@ -3,7 +3,7 @@
 // `bun test` can both load it.
 
 /** @typedef {{agentId: string, name: string, task: string, state: string, stateSince: number}} Agent */
-/** @typedef {{address: string, argv?: string[]}} LocalTerminal */
+/** @typedef {{address: string, argv?: string[] | null, foreground?: {argv?: string[]} | null}} LocalTerminal */
 
 export const GROUPS = ["blocked", "done", "working", "idle"];
 export const GROUP_LABELS = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle" };
@@ -43,28 +43,46 @@ export function notOpenableReason(agentId) {
   return null;
 }
 
-/**
- * The local terminal already running exactly `hc attach <address>`.
- * @param {LocalTerminal[]} terminals
- * @param {string} address
- * @returns {string | null}
- */
-export function findAttachTerminal(terminals, address) {
-  const want = ["hc", "attach", address];
-  for (const t of terminals) {
-    const argv = t.argv;
-    if (argv && argv.length === want.length && argv.every((v, i) => v === want[i])) return t.address;
-  }
-  return null;
+/** `b` equals the last `b.length` items of `a`. */
+function endsWith(a, b) {
+  if (!Array.isArray(a) || a.length < b.length) return false;
+  const off = a.length - b.length;
+  return b.every((v, i) => a[off + i] === v);
 }
 
 /**
+ * The local terminal for `hc attach <address>`. Herdr wraps a tab's argv in the user's shell
+ * (`[shell, "-ic", "\"$@\"; exec \"$0\" -i", shell, "hc", "attach", address]`), so `argv` only
+ * ENDS with the attach; what runs now is `foreground.argv`. Live: the attach is the foreground.
+ * Stale: the attach ended and the wrapper's `exec "$0" -i` left a shell in the tab. A live match
+ * wins over a stale one.
+ * @param {LocalTerminal[]} terminals
+ * @param {string} address
+ * @returns {{terminal: string, live: boolean} | null}
+ */
+export function findAttachTerminal(terminals, address) {
+  const want = ["hc", "attach", address];
+  let stale = null;
+  for (const t of terminals) {
+    const fg = t.foreground?.argv;
+    if (Array.isArray(fg) && fg.length === want.length && fg.every((v, i) => v === want[i])) {
+      return { terminal: t.address, live: true };
+    }
+    if (stale === null && endsWith(t.argv, want)) stale = { terminal: t.address, live: false };
+  }
+  return stale;
+}
+
+/**
+ * focus: a tab already attached. reattach: a tab whose attach ended (attach again in it).
+ * tab: a new tab in the space named `spaceName`. space: that space, made with the tab.
  * @param {{address: string, spaceName: string, spaces: {id: string, name: string}[], terminals: LocalTerminal[]}} o
  */
 export function planOpen(o) {
-  const existing = findAttachTerminal(o.terminals, o.address);
-  if (existing !== null) return { kind: "focus", terminal: existing };
   const argv = ["hc", "attach", o.address];
+  const found = findAttachTerminal(o.terminals, o.address);
+  if (found?.live) return { kind: "focus", terminal: found.terminal };
+  if (found) return { kind: "reattach", terminal: found.terminal, argv };
   const space = o.spaces.find((s) => s.name === o.spaceName);
   if (space) return { kind: "tab", space: space.id, argv };
   return { kind: "space", name: o.spaceName, argv };

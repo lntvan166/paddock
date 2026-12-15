@@ -165,8 +165,12 @@ render.
 - **Open:** maps `agentId` `hc.t7` → `<machine>/t7` (agents whose id is not
   `hc.`-prefixed — terminal-herdr agents — are listed but not openable, with a
   muted reason). Then:
-  - if a tab already shows `hc attach <machine>/t7` (found via `terminals()`
-    argv), focus it;
+  - if a local terminal is attached now (`terminals()` `foreground.argv` is
+    `hc attach <machine>/t7`), focus it;
+  - else if a tab was started as that attach and it has ended (its `argv` ENDS
+    with `hc attach <machine>/t7`: Herdr wraps a tab's argv in the user's shell,
+    `zsh -ic '"$@"; exec "$0" -i' zsh hc attach …`, so the tab now holds a
+    shell), type the attach into it with `hc send` and focus it;
   - agents whose id carries a machine of the remote's own (`hc.vps/t7`, when the
     remote paddock is set to show all machines) are listed but not openable,
     with a muted reason: v1 attaches one hop only;
@@ -190,7 +194,9 @@ naming `paddock pipe`. *(builder-check call)*
 - Relay off / identity refused: list header says so with the fix in one line.
 - Network gone: list keeps the last data greyed with "last seen 2m ago"; open
   tabs show hc's own detach/reconnect behaviour.
-- Remote agent ends: the attach exits, its pane closes (Herdr default).
+- Remote agent ends or the attach is detached: the attach exits and the shell
+  wrapper's `exec "$0" -i` leaves an interactive shell in the tab; the pane
+  does not close. Clicking the row again attaches in that same tab (4.4).
 
 ### 4.7 Installing (operator's machine, not part of this repo)
 

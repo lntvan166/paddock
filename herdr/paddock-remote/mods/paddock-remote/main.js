@@ -18,6 +18,11 @@ const SLOW_EVERY = 30000;
 /** While the remote is unreachable the interval doubles, up to this. */
 const BACKOFF_MAX = 60000;
 
+// Images are named from the app's folder (~/.config/herdr-app), and the host tells a mod nothing
+// of its own folder (`import.meta.url` is undefined there), so the folder is written down once,
+// as the paddock mod does. A copy installed under another name changes this line.
+const MOD_DIR = "mods/paddock-remote";
+
 const message = (e) => (e && e.message) || String(e);
 
 /** The last useful lines of a failed command. */
@@ -215,7 +220,7 @@ export default class PaddockRemote extends View {
     });
   }
 
-  open(a) {
+  open(a, cx) {
     const { machine } = this.config;
     const address = attachAddress(a.agentId, machine);
     if (!address) return;
@@ -225,15 +230,35 @@ export default class PaddockRemote extends View {
       // A local space the person named after the machine: not one on another machine, and not
       // an unnamed one that only reads the same because its folder has that name.
       spaces: spaces().filter((s) => !s.machine && s.named).map((s) => ({ id: s.id, name: s.name })),
-      terminals: terminals().map((t) => ({ address: t.address, argv: t.argv })),
+      terminals: terminals().map((t) => ({ address: t.address, argv: t.argv, foreground: t.foreground })),
     });
     if (plan.kind === "focus") run("pane.focus", { terminal: plan.terminal });
+    else if (plan.kind === "reattach") this.reattach(plan.terminal, plan.argv.join(" "), cx);
     else if (plan.kind === "tab") run("tab.new", { space: plan.space, name: a.name, argv: plan.argv, focus: true });
     else run("space.new", { name: plan.name, tab: a.name, argv: plan.argv });
   }
 
+  /**
+   * The tab's attach ended and left its shell (Herdr's wrapper ends in `exec "$0" -i`): type the
+   * attach into that shell rather than open a second tab. `hc send` pastes and presses Enter.
+   */
+  reattach(terminal, line, cx) {
+    this.actionError = null;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("hc", ["send", terminal, line], { timeout: 15000 });
+        if (r.code !== 0) this.actionError = `Reopening ${terminal} failed: ${failure(r)}`;
+      } catch (e) {
+        this.actionError = `Reopening ${terminal} failed: ${message(e)}`;
+      }
+      if (this.actionError) console.log(`paddock-remote: ${this.actionError}`);
+      run("pane.focus", { terminal });
+      cx.notify();
+    });
+  }
+
   status(t, state) {
-    if (state === "working") return svg("mods/paddock-remote/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900);
+    if (state === "working") return svg(`${MOD_DIR}/spinner.svg`).size(12).mx(1).flex_none().text_color(t.working).spin(900);
     if (state === "idle") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
     return div().size(7).mx(3).flex_none().rounded(4).bg(t[state] ?? t.dim);
   }
@@ -245,7 +270,7 @@ export default class PaddockRemote extends View {
       .id(`ra-${a.agentId}`)
       .px(8).h(44).flex_none().rounded(8).items_center().gap(10)
       .when(stale || Boolean(reason), (el) => el.opacity(0.55))
-      .when(!reason, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.open(a)))
+      .when(!reason, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.open(a, cx)))
       .when(Boolean(reason), (el) => el.tooltip(a.task || a.name))
       .child(this.status(t, a.state))
       .child(v_flex().flex_1().min_w(0).gap(2)

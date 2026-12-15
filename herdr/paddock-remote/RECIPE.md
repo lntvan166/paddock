@@ -47,8 +47,12 @@ unreachable the last list stays, faded.
 
 ## How it behaves
 
-- Click a row: if a local terminal already runs `hc attach mac/t7`, it is focused (`pane.focus`);
-  else a tab named after the agent opens in the local space named `mac` (`tab.new`; only a
+- Click a row: if a local terminal is attached to `mac/t7` now (its `foreground.argv` is
+  `hc attach mac/t7`), it is focused (`pane.focus`). If a tab was started with that attach and
+  the attach has ended, the tab still holds a shell: Herdr starts a tab's argv inside the
+  person's shell (`zsh -ic '"$@"; exec "$0" -i' zsh hc attach mac/t7`), so an ended attach
+  leaves an interactive shell, and the pane does NOT close. The mod types `hc attach mac/t7`
+  into that shell (`hc send`) and focuses it. Otherwise a tab named after the agent opens in the local space named `mac` (`tab.new`; only a
   space someone named, not one that reads `mac` after its folder), or that space is made with it
   (`space.new`). Clicking again focuses, never duplicates.
 - `GET <url>/api/agents` every 3 seconds while the window is focused, every 15 otherwise, with
@@ -76,6 +80,8 @@ unreachable the last list stays, faded.
 
 - The host's `fetch` may not expose response headers. Then no `ETag` is kept and every poll is
   a full read of `/api/agents`; it still works.
+- Match on `foreground.argv` for "attached now" and on the END of `argv` for "started as
+  an attach": `argv` is the shell wrapper, never the bare `hc attach`. Tests use that real shape.
 - `hc attach` needs herdr-core of a matching version on both sides; hc says so when they differ.
 
 ## Done when
@@ -84,4 +90,5 @@ unreachable the last list stays, faded.
 - With a remote added, the block lists its agents; stopping the remote's paddock turns the dot
   red with "last seen …" within 15 seconds, and starting it brings the list back.
 - Open an agent, type in it, switch to another tab, click the row again: the same tab is
-  focused, not a second one.
+  focused, not a second one. Detach in it (the shell stays), click the row again: the agent
+  comes back in that same tab.

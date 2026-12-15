@@ -30,22 +30,42 @@ test("notOpenableReason explains why", () => {
   expect(notOpenableReason("herdr.w1:p2")).toBe("not a herdr-core agent");
 });
 
-test("findAttachTerminal matches argv exactly", () => {
-  const terminals = [
-    { address: "a", argv: ["hc", "attach", "mac/t7", "--ro"] },
-    { address: "b", argv: ["hc", "attach", "mac/t8"] },
-    { address: "c", argv: ["hc", "attach", "mac/t7"] },
-    { address: "d" },
-  ];
-  expect(findAttachTerminal(terminals, "mac/t7")).toBe("c");
-  expect(findAttachTerminal(terminals, "mac/t9")).toBeNull();
+// The shape Herdr really gives a tab it started: argv wrapped in the user's shell, and what runs
+// now in `foreground`. Measured from `terminals()` in the end-to-end check.
+const wrapped = (addr: string) => ["/usr/bin/zsh", "-ic", '"$@"; exec "$0" -i', "/usr/bin/zsh", "hc", "attach", addr];
+const live = (address: string, addr: string) => ({ address, argv: wrapped(addr), foreground: { argv: ["hc", "attach", addr] } });
+const stale = (address: string, addr: string) => ({ address, argv: wrapped(addr), foreground: { argv: ["/usr/bin/zsh", "-i"] } });
+
+test("findAttachTerminal: a live attach is found by its foreground under the shell wrapper", () => {
+  expect(findAttachTerminal([live("t6r", "mac/t7")], "mac/t7")).toEqual({ terminal: "t6r", live: true });
 });
 
-test("planOpen: focus a used attach terminal, else tab in the space, else new space", () => {
+test("findAttachTerminal: an ended attach (a shell left in the tab) is stale", () => {
+  expect(findAttachTerminal([stale("t6r", "mac/t7")], "mac/t7")).toEqual({ terminal: "t6r", live: false });
+});
+
+test("findAttachTerminal prefers a live match over a stale one", () => {
+  expect(findAttachTerminal([stale("a", "mac/t7"), live("b", "mac/t7")], "mac/t7")).toEqual({ terminal: "b", live: true });
+});
+
+test("findAttachTerminal: no match for other addresses, extra args, or no argv", () => {
+  const terminals = [
+    live("a", "mac/t8"),
+    { address: "b", argv: [...wrapped("mac/t7"), "--ro"], foreground: { argv: ["hc", "attach", "mac/t7", "--ro"] } },
+    { address: "c", argv: null, foreground: null },
+    { address: "d" },
+  ];
+  expect(findAttachTerminal(terminals, "mac/t7")).toBeNull();
+  expect(findAttachTerminal([], "mac/t7")).toBeNull();
+});
+
+test("planOpen: focus a live attach, reattach a stale one, else tab in the space, else new space", () => {
   const argv = ["hc", "attach", "mac/t7"];
   const spaces = [{ id: "s1", name: "work" }, { id: "s2", name: "mac" }];
-  expect(planOpen({ address: "mac/t7", spaceName: "mac", spaces, terminals: [{ address: "x", argv }] }))
+  expect(planOpen({ address: "mac/t7", spaceName: "mac", spaces, terminals: [live("x", "mac/t7")] }))
     .toEqual({ kind: "focus", terminal: "x" });
+  expect(planOpen({ address: "mac/t7", spaceName: "mac", spaces, terminals: [stale("y", "mac/t7")] }))
+    .toEqual({ kind: "reattach", terminal: "y", argv });
   expect(planOpen({ address: "mac/t7", spaceName: "mac", spaces, terminals: [] }))
     .toEqual({ kind: "tab", space: "s2", argv });
   expect(planOpen({ address: "mac/t7", spaceName: "mac", spaces: [spaces[0]], terminals: [] }))
