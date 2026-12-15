@@ -39,6 +39,7 @@ import { publicHostsFrom } from "@server/origin";
 import { readTailscaleConfig, tailnetPortFrom } from "@server/tailscale/config";
 import { startTailnetListener, tailnetHosts } from "@server/tailscale/listener";
 import { runTailscale, runTailscaleOff } from "@server/tailscale/command";
+import { runPipe } from "@server/remote/pipe";
 import { buildIdFrom } from "@server/build-id";
 import { EMBEDDED } from "@server/embedded";
 import { SettingsStore, defaultConfigDir, isConfigured } from "@server/settings/store";
@@ -252,6 +253,24 @@ if (command === "tunnel" && args[0] === "stop") {
     process.exit(0);
   }
   process.exit((await stopTunnel({ dir: defaultConfigDir(), log: say })).code);
+}
+
+/**
+ * `paddock pipe <url>` — the byte pipe `hc machine add --via` runs. Needs no
+ * herdr socket and no port. stdout is hc's protocol stream, so only `runPipe`
+ * writes to it; hc appends a "remote line" after the URL, which is ignored.
+ */
+if (command === "pipe") {
+  const url = args[0];
+  if (url === undefined) {
+    warn("paddock pipe: expected `paddock pipe <url>`");
+    process.exit(2);
+  }
+  process.exit(await runPipe({
+    url, stdin: Bun.stdin.stream(),
+    stdout: (b) => { process.stdout.write(b); },
+    stderr: warn,
+  }));
 }
 
 /**

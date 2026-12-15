@@ -16,6 +16,9 @@ const nativeFetch = globalThis.fetch;
 const nativeResponse = globalThis.Response;
 const nativeRequest = globalThis.Request;
 const nativeHeaders = globalThis.Headers;
+// happy-dom's WebSocket sends an Origin header, which a real server (the relay
+// refuses a foreign one) sees; Bun-side tests that open a socket need Bun's.
+const nativeWebSocket = globalThis.WebSocket;
 
 /**
  * A DOM for component tests, registered once before any test file loads.
@@ -49,6 +52,7 @@ globalThis.fetch = nativeFetch;
 globalThis.Response = nativeResponse;
 globalThis.Request = nativeRequest;
 globalThis.Headers = nativeHeaders;
+globalThis.WebSocket = nativeWebSocket;
 
 /**
  * Tells React that `act()` is expected here. Without it every render logs

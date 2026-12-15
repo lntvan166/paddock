@@ -399,3 +399,10 @@ test("tailscale is a command; its positionals and --login are captured", () => {
   expect(r.flags.has("--allow-remote-terminals")).toBe(true);
   expect(r.args).toEqual([]);
 });
+
+test("pipe is a command; its url and hc's trailing remote line are positionals; USAGE names it", () => {
+  const p = parseArgs(["pipe", "https://mac.example-team.ts.net", "herdr-core connect"]);
+  expect(p.command).toBe("pipe");
+  expect(p.args[0]).toBe("https://mac.example-team.ts.net");
+  expect(USAGE).toContain("paddock pipe <url>");
+});
