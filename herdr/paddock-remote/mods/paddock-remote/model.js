@@ -57,9 +57,13 @@ const base = (p) => String(p).split("/").pop().replace(/^-/, "");
  * "hc", "attach", address]`. So `argv` only ENDS with the attach (with the wrapper's `$0`, equal
  * to `argv[0]`, just before it); what runs now is `foreground.argv`. A terminal is:
  * - `live`: the attach is the foreground;
- * - `starting`: started as the attach, no foreground known yet (a tab just opened);
- * - `shell`: started as the attach, which ended; the wrapper's `exec "$0" -i` left the shell in
- *   the foreground, idle, so the attach can be typed into it;
+ * - `starting`: started as the attach, and either no foreground is known yet (a tab just opened)
+ *   or the foreground is the wrapper itself (`zsh -ic …`, same program as `argv[0]`), which an
+ *   interactive shell with a real rc file can stay in for hundreds of ms. Typing then would queue
+ *   the line, Enter included, for the attach about to start, which forwards it to the remote
+ *   agent: so this is focused, never typed into;
+ * - `shell`: started as the attach, which ended; the foreground is exactly what the wrapper's
+ *   `exec "$0" -i` leaves, `[argv[0], "-i"]`, an idle shell the attach can be typed into;
  * - skipped: started as the attach, and something else runs now (vim, ssh, ...): never typed into.
  * Preference: live, then starting, then shell.
  * @param {LocalTerminal[]} terminals
@@ -77,11 +81,18 @@ export function findAttachTerminal(terminals, address) {
     if (same(fg)) state = "live";
     else if (startedAsAttach(t.argv, want)) {
       if (!Array.isArray(fg) || fg.length === 0) state = "starting";
-      else if (base(fg[0]) === base(t.argv[0])) state = "shell";
+      else if (isLeftoverShell(fg, t.argv[0])) state = "shell";
+      else if (base(fg[0]) === base(t.argv[0])) state = "starting";
     }
     if (state && (!best || RANK[state] > RANK[best.state])) best = { terminal: t.address, state };
   }
   return best;
+}
+
+/** The foreground the wrapper's `exec "$0" -i` leaves: `[shell, "-i"]`, by path or by name. */
+function isLeftoverShell(fg, shell) {
+  const name = String(shell).split("/").pop();
+  return fg.length === 2 && fg[1] === "-i" && (fg[0] === shell || fg[0] === name);
 }
 
 /** argv is Herdr's shell wrapper around exactly `want`: it ends with `[$0, ...want]`, $0 = argv[0]. */

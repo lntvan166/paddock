@@ -64,6 +64,20 @@ test("findAttachTerminal: no foreground yet is a tab still starting", () => {
   expect(findAttachTerminal([{ address: "b", argv: wrapped("mac/t7") }], "mac/t7")).toEqual({ terminal: "b", state: "starting" });
 });
 
+test("findAttachTerminal: the wrapper itself in the foreground is still starting, never a shell to type into", () => {
+  // Before `hc attach` starts, the foreground is the wrapper: same program as argv[0], but typing
+  // into it would queue the line, Enter included, for the attach to forward to the remote agent.
+  const fg = { argv: ["/usr/bin/zsh", "-ic", '"$@"; exec "$0" -i', "/usr/bin/zsh", "hc", "attach", "mac/t7"] };
+  expect(findAttachTerminal([started("a", "mac/t7", fg)], "mac/t7")).toEqual({ terminal: "a", state: "starting" });
+  expect(planOpen({ address: "mac/t7", spaceName: "mac", spaces: [], terminals: [started("a", "mac/t7", fg)] }))
+    .toEqual({ kind: "focus", terminal: "a" });
+  // Any other run of the same shell is not the idle one either.
+  expect(findAttachTerminal([started("b", "mac/t7", { argv: ["/usr/bin/zsh"] })], "mac/t7")).toEqual({ terminal: "b", state: "starting" });
+  expect(findAttachTerminal([started("c", "mac/t7", { argv: ["zsh", "-i", "-x"] })], "mac/t7")).toEqual({ terminal: "c", state: "starting" });
+  // The idle shell by name, not only by path, is a shell.
+  expect(findAttachTerminal([started("d", "mac/t7", { argv: ["zsh", "-i"] })], "mac/t7")).toEqual({ terminal: "d", state: "shell" });
+});
+
 test("findAttachTerminal skips a tab running something else in the leftover shell", () => {
   expect(findAttachTerminal([started("a", "mac/t7", { argv: ["vim", "notes.md"] })], "mac/t7")).toBeNull();
   expect(findAttachTerminal([started("a", "mac/t7", { argv: ["ssh", "dev-box"] })], "mac/t7")).toBeNull();
