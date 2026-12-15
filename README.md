@@ -234,6 +234,31 @@ URL that answers 502.
 
 `paddock stop` closes a tunnel as well as the dashboard.
 
+### another machine's agents
+
+Run agents on a laptop too? The `paddock-remote` mod lists that machine's
+agents under your own in the Herdr app, and a click opens one as a real
+terminal here: full keyboard, colours, scrollback, resize. It travels over
+your tailnet and reuses herdr-core's own protocol; paddock only carries the
+bytes.
+
+```bash
+# on the laptop (it already runs `paddock tailscale`):
+paddock tailscale --allow-remote-terminals
+
+# here:
+paddock remote add https://mac.example-team.ts.net --name mac
+```
+
+The second command registers the laptop as a temporary `hc` machine (so it
+never shows up among your spaces) and writes `~/.config/paddock/remote.json`,
+the mod's only configuration. `paddock remote rm` undoes both. Remote
+terminals are off unless you turn them on, only on the tailnet listener, and
+only by that CLI flag: whoever passes the tailnet gate gets the laptop's
+whole herdr-core, not just one agent. The mod and how it behaves are in
+[`herdr/paddock-remote/`](herdr/paddock-remote/RECIPE.md); the reasoning is
+decision 38 in [`docs/decisions.md`](docs/decisions.md).
+
 ### the code, and the QR
 
 ```bash

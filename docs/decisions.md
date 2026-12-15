@@ -1216,3 +1216,43 @@ session does not silently re-litigate them.
     key names were measured to type themselves (a bare uppercase name types
     the lowercase letter; most symbols are refused as unknown keys). Text with
     an unmeasured character is refused and the message names those characters.
+
+38. **Remote agents in the Herdr app reuse herdr-core through a temporary hc
+    machine; paddock only carries bytes.** On the remote, the tailnet listener
+    relays `/api/core` to a `herdr-core connect` child. On the desktop,
+    `paddock remote add <url>` registers that remote as `hc machine add --temp
+    --via '<path to paddock> pipe <url>'`, and the `paddock-remote` mod opens an
+    agent as a local tab running `hc attach <machine>/<t>`. Framing, flow
+    control, resize, scrollback and reconnect are herdr-core's own; paddock adds
+    no terminal code. `--temp` is what keeps the remote out of the Herdr app's
+    spaces and machine list, so its agents appear only in the mod's list. The
+    desktop's own paddock never lists a relay machine (`relayMachines` in
+    `herdr-core/adapter.ts`): the phone would otherwise see the remote's agents
+    twice, once through each paddock. See
+    `docs/design/2026-12-15-remote-agents-design.md`.
+
+    **paddock's own attach protocol was rejected for now.** A socket that
+    attaches exactly one terminal would grant less (typing into one agent, not
+    the whole hc API), but it would re-implement what `hc attach` already gets
+    right, and every bug in that copy would be paddock's. It stays the fallback
+    if the breadth of the relay becomes a problem.
+
+    **The relay grants the whole herdr-core API, so it runs only `herdr-core
+    connect` and lives only on the tailnet listener.** The argv is fixed by the
+    server before the socket opens; nothing a client sends is ever read as a
+    command, and there is no allowlist of other lines because there are no other
+    lines. That also means `hc machine update` and `add --install` cannot work
+    through it, by design: `/api/health` reports the remote's herdr-core version
+    and `paddock remote add` says which side to update. The route is mounted on
+    the tailnet listener only, after the identity gate (decision 35), never on
+    `8787` or behind a Cloudflare tunnel. A foreign `Origin` is refused, so a
+    page open in the operator's own browser on the tailnet cannot open it.
+
+    **The opt-in is `remoteTerminals` in `tailscale.json`, written only by
+    `paddock tailscale --allow-remote-terminals` / `--no-remote-terminals`.**
+    `settings.json` is rewritten by HTTP routes reachable from the phone and from
+    the public tunnels, and nothing reachable over HTTP may switch on full hc
+    access. `tailscale.json` is already CLI-only (decision 35: no route knows it
+    exists), so the switch inherits that property. Off, `/api/core` answers `403`
+    with a sentence naming the command. `paddock tailscale` without either flag
+    keeps the stored value.
