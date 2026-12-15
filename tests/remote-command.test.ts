@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  defaultMachineName, readRemoteConfig, remoteConfigFile, resolvePaddockPath,
+  defaultMachineName, shQuote, readRemoteConfig, remoteConfigFile, resolvePaddockPath,
   runRemoteAdd, runRemoteRm,
 } from "@server/remote/command";
 
@@ -130,4 +130,37 @@ test("resolvePaddockPath uses which only when its basename is paddock", () => {
   expect(resolvePaddockPath("/usr/local/bin/paddock", "/x/bun")).toBe("/usr/local/bin/paddock");
   expect(resolvePaddockPath(null, "/x/paddock-bin")).toBe("/x/paddock-bin");
   expect(resolvePaddockPath("/opt/other", "/x/bun")).toBe("/x/bun");
+});
+
+test("a paddock path with a space is single-quoted in --via; the plain case is unchanged", async () => {
+  const s = setup();
+  await runRemoteAdd({ ...s.opts, paddockPath: "/opt/my apps/paddock" });
+  expect(s.calls.at(-1)!.join(" ")).toContain(`'/opt/my apps/paddock' pipe ${URL_}`);
+  expect(shQuote("a'b")).toBe(`'a'\\''b'`);
+});
+
+test("a URL with shell metacharacters is quoted; one with whitespace is refused", async () => {
+  const s = setup();
+  expect(await runRemoteAdd({ ...s.opts, url: "https://mac.example-team.ts.net/a;b" })).toBe(0);
+  expect(s.calls.at(-1)!.join(" ")).toContain(`pipe 'https://mac.example-team.ts.net/a;b'`);
+  const t = setup();
+  expect(await runRemoteAdd({ ...t.opts, url: "https://mac.example-team.ts.net/ x" })).toBe(1);
+  expect(await runRemoteAdd({ ...t.opts, url: "ftp://mac.example-team.ts.net" })).toBe(1);
+  expect(t.calls).toEqual([]);
+});
+
+test("a paddockPath whose basename is not paddock is refused, nothing registered", async () => {
+  const s = setup();
+  expect(await runRemoteAdd({ ...s.opts, paddockPath: "/usr/bin/bun" })).toBe(1);
+  expect(s.warn.join("\n")).toContain("install paddock on PATH");
+  expect(s.calls).toEqual([]);
+});
+
+test("re-adding under a different name removes the machine named in remote.json", async () => {
+  const s = setup({ machines: ["mac"] });
+  await runRemoteAdd(s.opts);
+  s.calls.length = 0;
+  expect(await runRemoteAdd({ ...s.opts, name: "box" })).toBe(0);
+  expect(s.calls).toContainEqual(["hc", "machine", "rm", "mac"]);
+  expect((await readRemoteConfig(dir))?.machine).toBe("box");
 });

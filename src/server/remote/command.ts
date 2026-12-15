@@ -60,6 +60,11 @@ export function resolvePaddockPath(which: string | null, execPath: string): stri
   return which !== null && basename(which) === "paddock" ? which : execPath;
 }
 
+/** sh-quote a token only when it has anything outside the safe set, so the plain case stays plain. */
+export function shQuote(t: string): string {
+  return /^[A-Za-z0-9_./:@%+=,-]+$/.test(t) ? t : `'${t.replace(/'/g, `'\\''`)}'`;
+}
+
 export interface RemoteOpts {
   url: string;
   name?: string;
@@ -114,6 +119,18 @@ export async function runRemoteAdd(o: RemoteOpts): Promise<number> {
     return 1;
   }
 
+  // eslint-disable-next-line no-control-regex
+  if (/[\s\x00-\x1f\x7f]/.test(url) || !/^https?:\/\//.test(url)) {
+    o.warn(`paddock remote: ${o.url} must be an http(s) URL with no spaces or control characters`);
+    return 1;
+  }
+  if (basename(o.paddockPath) !== "paddock") {
+    o.warn(
+      `paddock remote: this is not the installed paddock (${o.paddockPath}); install paddock on PATH so hc can run \`paddock pipe\``,
+    );
+    return 1;
+  }
+
   let health: Health;
   try {
     const res = await o.fetch(`${url}/api/health`, { signal: AbortSignal.timeout(8_000) });
@@ -150,23 +167,32 @@ export async function runRemoteAdd(o: RemoteOpts): Promise<number> {
     o.warn(names);
     return 1;
   }
-  if (names.includes(machine)) {
-    const rm = await o.run(["hc", "machine", "rm", machine]);
+  const previous = await readRemoteConfig(o.configDir, o.warn);
+  const stale = new Set([machine]);
+  if (previous !== null) stale.add(previous.machine);
+  for (const name of stale) {
+    if (!names.includes(name)) continue;
+    const rm = await o.run(["hc", "machine", "rm", name]);
     if (rm.code !== 0) {
-      o.warn(`hc machine rm ${machine} failed (exit ${rm.code}): ${rm.err.trim() || rm.out.trim()}`);
+      o.warn(`hc machine rm ${name} failed (exit ${rm.code}): ${rm.err.trim() || rm.out.trim()}`);
       return 1;
     }
   }
 
   const add = await o.run([
     "hc", "machine", "add", "--temp", "--name", machine,
-    "--via", `${o.paddockPath} pipe ${url}`, "--json",
+    "--via", `${shQuote(o.paddockPath)} pipe ${shQuote(url)}`, "--json",
   ]);
   if (add.code !== 0) {
     o.warn(`hc machine add failed (exit ${add.code}): ${add.err.trim() || add.out.trim()}`);
     return 1;
   }
-  await writeRecord(o.configDir, remoteConfigFile(o.configDir), { url, machine } satisfies RemoteConfig);
+  try {
+    await writeRecord(o.configDir, remoteConfigFile(o.configDir), { url, machine } satisfies RemoteConfig);
+  } catch (e) {
+    o.warn(`added ${machine} to hc but cannot write ${remoteConfigFile(o.configDir)} (${message(e)}); run \`paddock remote rm\` to undo`);
+    return 1;
+  }
   o.log(`added ${machine} (${url}); its agents show in the Herdr app`);
   return 0;
 }
