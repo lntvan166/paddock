@@ -2,7 +2,10 @@ import { expect, test } from "bun:test";
 // @ts-expect-error plain JS mod module, no type declarations
 import * as model from "../herdr/paddock-remote/mods/paddock-remote/model.js";
 
-const { groupAgents, attachAddress, notOpenableReason, findAttachTerminal, planOpen, headerState, GROUPS } = model;
+const {
+  groupAgents, attachAddress, notOpenableReason, findAttachTerminal, planOpen, headerState, GROUPS,
+  reattachSteps, configNotice,
+} = model;
 
 const agent = (agentId: string, state: string, stateSince: number, name = agentId) => ({ agentId, name, task: "", state, stateSince });
 
@@ -126,4 +129,19 @@ test("headerState precedence and lines", () => {
   expect(off.line).toContain("--allow-remote-terminals");
   expect(headerState({ ...base, machinePresent: false }).kind).toBe("not-connected");
   expect(headerState(base).kind).toBe("ok");
+});
+
+test("reattachSteps clears the shell's half-typed line with ctrl+u, then sends the attach", () => {
+  expect(reattachSteps("t6r", "'hc' 'attach' 'mac/t7'")).toEqual([
+    ["keys", "t6r", "ctrl+u"],
+    ["send", "t6r", "'hc' 'attach' 'mac/t7'"],
+  ]);
+});
+
+test("configNotice shows a remote.json error only while an earlier config is still in use", () => {
+  const cfg = { url: "https://mac.example-team.ts.net", machine: "mac" };
+  expect(configNotice(cfg, null)).toBeNull();
+  expect(configNotice(null, "cannot read remote.json: EACCES")).toBeNull();
+  expect(configNotice(cfg, "cannot read remote.json: EACCES"))
+    .toBe("cannot read remote.json: EACCES; still using https://mac.example-team.ts.net");
 });

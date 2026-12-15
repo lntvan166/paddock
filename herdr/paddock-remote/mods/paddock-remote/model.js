@@ -118,6 +118,30 @@ export function planOpen(o) {
   return { kind: "space", name: o.spaceName, argv };
 }
 
+/**
+ * The `hc` commands that type the attach into a leftover shell, in order. Ctrl-U first kills
+ * whatever half-typed line the shell holds, so it cannot become the prefix of the attach; `hc
+ * send` then pastes the line and presses Enter. A failed step stops the rest.
+ * @param {string} terminal
+ * @param {string} line
+ * @returns {string[][]}
+ */
+export function reattachSteps(terminal, line) {
+  return [["keys", terminal, "ctrl+u"], ["send", terminal, line]];
+}
+
+/**
+ * The line under the header when `remote.json` could not be read again while an earlier read is
+ * still in use, or null. Without a config the error is the whole block instead.
+ * @param {{url: string} | null} config
+ * @param {string | null} configError
+ * @returns {string | null}
+ */
+export function configNotice(config, configError) {
+  if (!config || !configError) return null;
+  return `${configError}; still using ${config.url}`;
+}
+
 /** @param {number} ms */
 function ago(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));

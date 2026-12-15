@@ -10,7 +10,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, run, theme, home, readTextFile, spaces, terminals, checking, window as hostWindow } from "herdr";
-import { groupAgents, attachAddress, notOpenableReason, planOpen, headerState } from "./model.js";
+import { groupAgents, attachAddress, notOpenableReason, planOpen, headerState, reattachSteps, configNotice } from "./model.js";
 
 const POLL_FOCUSED = 3000, POLL_UNFOCUSED = 15000;
 /** How often `remote.json`, `hc machine ls` and `/api/health` are read again. */
@@ -119,25 +119,33 @@ export default class PaddockRemote extends View {
   async readConfig() {
     const path = `${home()}/.config/paddock/remote.json`;
     let text = null;
+    // A read that fails keeps the config already loaded: shown under the header, logged once.
     try { text = await readTextFile(path); }
-    catch (e) { this.configError = `cannot read ${path}: ${message(e)}`; return; }
+    catch (e) { this.setConfigError(`cannot read ${path}: ${message(e)}`); return; }
     let next = null;
-    this.configError = null;
+    let why = null;
     if (text !== null) {
       try {
         const j = JSON.parse(text);
         if (typeof j?.machine === "string" && j.machine && !/^[a-z0-9][a-z0-9-]*$/.test(j.machine)) {
-          this.configError = `${path} names machine '${j.machine}', which is not a usable hc machine name`;
+          why = `${path} names machine '${j.machine}', which is not a usable hc machine name`;
         } else if (typeof j?.url === "string" && j.url && typeof j?.machine === "string" && j.machine) {
           next = { url: j.url.replace(/\/+$/, ""), machine: j.machine };
-        } else this.configError = `${path} has no url and machine; run: paddock remote add <url>`;
-      } catch (e) { this.configError = `${path} is not valid JSON (${message(e)})`; }
+        } else why = `${path} has no url and machine; run: paddock remote add <url>`;
+      } catch (e) { why = `${path} is not valid JSON (${message(e)})`; }
     }
+    this.setConfigError(why);
     if (next?.url !== this.config?.url || next?.machine !== this.config?.machine) {
       this.agents = []; this.etag = null; this.error = null; this.lastOkAt = null;
       this.health = null; this.needHealth = true; this.machinePresent = true;
     }
     this.config = next;
+  }
+
+  /** Logged on a change of reason only, not on every slow round. */
+  setConfigError(why) {
+    if (why !== null && why !== this.configError) console.log(`paddock-remote: ${why}`);
+    this.configError = why;
   }
 
   async readAgents() {
@@ -248,16 +256,20 @@ export default class PaddockRemote extends View {
 
   /**
    * The tab's attach ended and left its shell (Herdr's wrapper ends in `exec "$0" -i`): type the
-   * attach into that shell rather than open a second tab. `hc send` pastes and presses Enter.
+   * attach into that shell rather than open a second tab. Ctrl-U clears a half-typed line first,
+   * then `hc send` pastes and presses Enter (`reattachSteps`); a failed step stops the rest.
    */
   reattach(terminal, line, cx) {
     this.actionError = null;
     cx.spawn(async (cx) => {
-      try {
-        const r = await exec("hc", ["send", terminal, line], { timeout: 15000 });
-        if (r.code !== 0) this.actionError = `Reopening ${terminal} failed: ${failure(r)}`;
-      } catch (e) {
-        this.actionError = `Reopening ${terminal} failed: ${message(e)}`;
+      for (const step of reattachSteps(terminal, line)) {
+        try {
+          const r = await exec("hc", step, { timeout: 15000 });
+          if (r.code !== 0) this.actionError = `Reopening ${terminal} failed: hc ${step[0]}: ${failure(r)}`;
+        } catch (e) {
+          this.actionError = `Reopening ${terminal} failed: hc ${step[0]}: ${message(e)}`;
+        }
+        if (this.actionError) break;
       }
       if (this.actionError) console.log(`paddock-remote: ${this.actionError}`);
       run("pane.focus", { terminal });
@@ -305,6 +317,7 @@ export default class PaddockRemote extends View {
     const stale = head.kind === "unreachable";
     const groups = groupAgents(this.agents);
     const count = groups.reduce((n, g) => n + g.agents.length, 0);
+    const notice = configNotice(this.config, this.configError);
 
     const rows = groups.flatMap((g) => [
       h_flex().id(`rg-${g.state}`).px(8).pt(8).h(30).flex_none().gap(6).items_center().text_size(11).font_medium()
@@ -327,6 +340,7 @@ export default class PaddockRemote extends View {
             .on_click((_e, cx) => this.reconnect(cx))
             .child("Reconnect"))))
       .when(head.kind !== "ok", (el) => el.child(div().px(16).pb(6).text_size(11.5).text_color(t.muted).child(head.line)))
+      .when(Boolean(notice), (el) => el.child(div().px(16).pb(6).text_size(11.5).text_color(t.blocked).child(notice)))
       .when(Boolean(this.loopError), (el) => el.child(div().px(16).pb(6).text_size(11.5).text_color(t.blocked).child(`Reading the remote failed: ${this.loopError}`)))
       .when(Boolean(this.actionError), (el) => el.child(div().px(16).pb(6).text_size(11.5).text_color(t.blocked).child(this.actionError)))
       .when(count === 0 && head.kind === "ok" && this.lastOkAt !== null, (el) => el.child(div().px(16).text_size(12).text_color(t.dim).child(`No agents on ${machine}.`)))
