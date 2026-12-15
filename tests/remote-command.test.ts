@@ -12,8 +12,18 @@ let dir: string;
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), "paddock-remote-")); });
 afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
 
+/** A machine `paddock remote add` made: temporary, reached via `paddock pipe`. */
+const relay = (name: string) => ({
+  name, host: name, id: `id-${name}`, state: "connected", version: "0.1.23",
+  temporary: true, via: true, target: `/usr/bin/paddock pipe ${URL_}`,
+});
+/** A machine the operator added over ssh. */
+const sshMachine = (name: string) => ({
+  name, host: name, id: `id-${name}`, state: "connected", version: "0.1.23", target: `ssh://${name}.example-team.ts.net`,
+});
+
 function setup(o: {
-  health?: unknown; fetchFails?: boolean; machines?: string[]; hcVersion?: string; addCode?: number;
+  health?: unknown; fetchFails?: boolean; machines?: object[]; hcVersion?: string; addCode?: number;
 } = {}) {
   const calls: string[][] = [];
   const log: string[] = [];
@@ -23,7 +33,7 @@ function setup(o: {
     const key = argv.slice(0, 3).join(" ");
     if (key === "hc --version") return { code: 0, out: `hc ${o.hcVersion ?? "0.1.23"}\n`, err: "" };
     if (key === "hc machine ls") {
-      return { code: 0, out: JSON.stringify({ machines: (o.machines ?? []).map((name) => ({ name })) }), err: "" };
+      return { code: 0, out: JSON.stringify({ machines: o.machines ?? [] }), err: "" };
     }
     if (key === "hc machine add") return { code: o.addCode ?? 0, out: "{}", err: o.addCode ? "boom" : "" };
     return { code: 0, out: "", err: "" };
@@ -75,12 +85,31 @@ test("--name overrides the default machine name", async () => {
   expect((await readRemoteConfig(dir))?.machine).toBe("build-box");
 });
 
-test("an existing machine is removed first, then added", async () => {
-  const s = setup({ machines: ["mac"] });
+test("an existing paddock relay of the same name is removed first, then added", async () => {
+  const s = setup({ machines: [relay("mac")] });
   expect(await runRemoteAdd(s.opts)).toBe(0);
   const verbs = s.calls.map((c) => c.slice(0, 3).join(" "));
   expect(s.calls).toContainEqual(["hc", "machine", "rm", "mac"]);
   expect(verbs.indexOf("hc machine rm")).toBeLessThan(verbs.indexOf("hc machine add"));
+});
+
+test("an existing ssh machine of the same name is refused: exit 1, nothing removed, added or written", async () => {
+  const s = setup({ machines: [sshMachine("mac")] });
+  expect(await runRemoteAdd(s.opts)).toBe(1);
+  expect(s.warn.at(-1)).toBe("an hc machine named mac already exists and is not a paddock relay; pass --name <other>");
+  const verbs = s.calls.map((c) => c.slice(0, 3).join(" "));
+  expect(verbs).not.toContain("hc machine rm");
+  expect(verbs).not.toContain("hc machine add");
+  expect(await readRemoteConfig(dir)).toBeNull();
+});
+
+test("a previous remote.json name now held by an ssh machine is left alone", async () => {
+  const s = setup({ machines: [relay("mac")] });
+  expect(await runRemoteAdd(s.opts)).toBe(0);
+  const t = setup({ machines: [sshMachine("mac")] });
+  expect(await runRemoteAdd({ ...t.opts, name: "build-box" })).toBe(0);
+  expect(t.calls).not.toContainEqual(["hc", "machine", "rm", "mac"]);
+  expect((await readRemoteConfig(dir))?.machine).toBe("build-box");
 });
 
 test("a failed hc machine add exits 1 and writes nothing", async () => {
@@ -106,7 +135,7 @@ test("differing hc versions warn once, naming both and the older side, and still
 });
 
 test("rm removes the machine and remote.json", async () => {
-  const s = setup({ machines: ["mac"] });
+  const s = setup({ machines: [relay("mac")] });
   await runRemoteAdd(s.opts);
   s.calls.length = 0;
   expect(await runRemoteRm(s.opts)).toBe(0);
@@ -157,7 +186,7 @@ test("a paddockPath whose basename is not paddock is refused, nothing registered
 });
 
 test("re-adding under a different name removes the machine named in remote.json", async () => {
-  const s = setup({ machines: ["mac"] });
+  const s = setup({ machines: [relay("mac")] });
   await runRemoteAdd(s.opts);
   s.calls.length = 0;
   expect(await runRemoteAdd({ ...s.opts, name: "box" })).toBe(0);

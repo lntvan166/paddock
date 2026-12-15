@@ -1,7 +1,9 @@
 import { readFile, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { relayMachines } from "@server/herdr-core/adapter";
 import { writeRecord } from "@server/lifecycle/state";
 import type { Run } from "@server/lifecycle/service/types";
+import type { CoreMachineView } from "@shared/herdr-core-api";
 
 /**
  * `paddock remote add|rm` — run on the desktop. `add` registers a remote
@@ -94,12 +96,13 @@ function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-async function machineNames(run: Run): Promise<string[] | string> {
+/** `hc machine ls`, or the line that says why it failed. */
+async function listMachines(run: Run): Promise<CoreMachineView[] | string> {
   const r = await run(["hc", "machine", "ls", "--json"]);
   if (r.code !== 0) return `hc machine ls failed (exit ${r.code}): ${r.err.trim() || r.out.trim()}`;
   try {
-    const j = JSON.parse(r.out) as { machines?: Array<{ name?: unknown }> };
-    return (j.machines ?? []).map((m) => String(m.name));
+    const j = JSON.parse(r.out) as { machines?: CoreMachineView[] };
+    return j.machines ?? [];
   } catch (e) {
     return `hc machine ls printed something that is not JSON (${message(e)})`;
   }
@@ -162,16 +165,24 @@ export async function runRemoteAdd(o: RemoteOpts): Promise<number> {
     );
   }
 
-  const names = await machineNames(o.run);
-  if (typeof names === "string") {
-    o.warn(names);
+  const machines = await listMachines(o.run);
+  if (typeof machines === "string") {
+    o.warn(machines);
+    return 1;
+  }
+  const names = new Set(machines.map((m) => m.name));
+  // Only a machine this command made may be replaced: an ssh machine the
+  // operator added under the same name holds their spaces in the Herdr app.
+  const relays = relayMachines(machines);
+  if (names.has(machine) && !relays.has(machine)) {
+    o.warn(`an hc machine named ${machine} already exists and is not a paddock relay; pass --name <other>`);
     return 1;
   }
   const previous = await readRemoteConfig(o.configDir, o.warn);
   const stale = new Set([machine]);
   if (previous !== null) stale.add(previous.machine);
   for (const name of stale) {
-    if (!names.includes(name)) continue;
+    if (!relays.has(name)) continue;
     const rm = await o.run(["hc", "machine", "rm", name]);
     if (rm.code !== 0) {
       o.warn(`hc machine rm ${name} failed (exit ${rm.code}): ${rm.err.trim() || rm.out.trim()}`);
@@ -205,12 +216,12 @@ export async function runRemoteRm(
     o.log("nothing to remove");
     return 0;
   }
-  const names = await machineNames(o.run);
-  if (typeof names === "string") {
-    o.warn(names);
+  const machines = await listMachines(o.run);
+  if (typeof machines === "string") {
+    o.warn(machines);
     return 1;
   }
-  if (names.includes(cfg.machine)) {
+  if (machines.some((m) => m.name === cfg.machine)) {
     const rm = await o.run(["hc", "machine", "rm", cfg.machine]);
     if (rm.code !== 0) {
       o.warn(`hc machine rm ${cfg.machine} failed (exit ${rm.code}): ${rm.err.trim() || rm.out.trim()}`);
