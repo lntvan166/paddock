@@ -1231,6 +1231,7 @@ session does not silently re-litigate them.
     twice, once through each paddock. See
     `docs/design/2026-12-15-remote-agents-design.md`.
 
+
     **Since 0.18.3 the remote is a full Herdr machine, not a `--temp` one.**
     The operator wanted to open a terminal ON the remote and type commands,
     and a temporary machine cannot do that: Herdr shows it no spaces, so the
@@ -1240,6 +1241,20 @@ session does not silently re-litigate them.
     the remote, and its agents show natively. The `paddock-remote` mod and its
     local attach tabs are no longer needed for that and stay as an option.
     `relayMachines` now hides any `paddock … pipe` machine, temporary or not.
+
+    *Amended 2026-12-15: a relay machine is listed again, in its own section.*
+    Hiding it meant a phone that uses only the desktop's paddock saw none of
+    the remote's agents. Under `agents.machines: "all"` a relay machine is now
+    scoped like any added machine (listed, its spaces read, its terminals
+    reached; `local` still keeps it out), and the supervisor marks each of its
+    agents `mirrorOf: { machine, terminal }` (`relayMirror`). That is the field
+    the mod's attach tabs already carry, so the dashboard files them in that
+    machine's section outside every local count and the notifier never
+    announces them: the remote's own paddock does. One case still shows an
+    agent twice: a mod attach tab open on the same remote terminal is a
+    second row in the same section.
+    Terminals on a machine not yet named by `terminal.list` are held back
+    until the list says whether to mark them.
 
     **paddock's own attach protocol was rejected for now.** A socket that
     attaches exactly one terminal would grant less (typing into one agent, not

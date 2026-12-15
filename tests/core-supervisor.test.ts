@@ -3,6 +3,8 @@ import { CoreSupervisor, type CoreClientLike } from "@server/herdr-core/supervis
 import { AgentStore, type Delta } from "@server/state/store";
 import { createApp } from "@server/routes";
 import { Hub } from "@server/ws/hub";
+import { Notifier } from "@server/notify/notifier";
+import type { MachineScope } from "@shared/types";
 import type { CoreEvent, CoreSubscribeResult, CoreTerminal, CoreUnknownEvent } from "@shared/herdr-core-api";
 
 const term = (address: string, state = "idle", over: Partial<CoreTerminal> = {}): CoreTerminal => ({
@@ -20,7 +22,10 @@ class FakeClient implements CoreClientLike {
   statusFails = false;
   machines: unknown[] = [];
   listFails = false;
+  /** When set, `terminal.list` answers only once it resolves (a slow list). */
+  listGate: Promise<void> | null = null;
   request = async (method: string) => {
+    if (method === "terminal.list" && this.listGate) await this.listGate;
     if (method === "terminal.list" && this.listFails) throw new Error("list refused");
     if (method === "terminal.list") return { hidden_finished: 0, machines: this.machines, terminals: [] } as never;
     if (method !== "server.status") throw new Error(`unexpected ${method}`);
@@ -32,11 +37,11 @@ class FakeClient implements CoreClientLike {
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
-function setup(clients: (FakeClient | null)[], retryMs = 10) {
+function setup(clients: (FakeClient | null)[], retryMs = 10, scope: MachineScope = "all") {
   const store = new AgentStore("dev-box");
   const deltas: Delta[] = [];
   let i = 0;
-  const sup = new CoreSupervisor({ connect: () => clients[Math.min(i++, clients.length - 1)] as never, store, onDelta: (d) => deltas.push(d), retryMs });
+  const sup = new CoreSupervisor({ connect: () => clients[Math.min(i++, clients.length - 1)] as never, store, onDelta: (d) => deltas.push(d), retryMs, scope: () => scope });
   return { store, deltas, sup, attempts: () => i };
 }
 const ids = (s: AgentStore) => s.snapshot().map((a) => a.agentId).sort();
@@ -197,24 +202,69 @@ test("its records stay a faithful terminal list, and it remembers each document'
   sup.stop();
 });
 
-test("a machine reached through paddock pipe is never listed, even under scope all", async () => {
+const RELAY = { name: "mac", host: "m", id: "i", state: "connected", target: "/usr/local/bin/paddock pipe https://mac.example-team.ts.net", temporary: true, via: true, version: "1" };
+const VPS = { name: "vps", host: "v", id: "v", state: "connected", target: "ssh://vps.example-team.ts.net", version: "1" };
+const mirrorOfIn = (s: AgentStore, id: string) => s.snapshot().find((a) => a.agentId === id)?.mirrorOf;
+
+// A machine reached through `paddock pipe` is another paddock: its agents are
+// listed here (the operator's phone uses THIS paddock), each marked as that
+// machine's (`mirrorOf`), so the dashboard files them under it and the
+// notifier leaves them to their own paddock. Hidden until 0.18.x; see
+// docs/decisions.md 38.
+test("a machine reached through paddock pipe is listed under scope all, every agent marked as that machine's", async () => {
   const c = new FakeClient();
-  c.machines = [{ name: "vps", host: "v", id: "v", state: "connected", target: "ssh://vps.example-team.ts.net", version: "1" }, { name: "mac", host: "m", id: "i", state: "connected", target: "/usr/local/bin/paddock pipe https://mac.example-team.ts.net", temporary: true, via: true }];
+  c.machines = [VPS, RELAY];
   const { store, sup } = setup([c]);
   sup.start(); await tick();
   c.onSnapshot({ channel: null, seq: 1, terminals: [term("t1"), term("mac/t7"), term("vps/t8")] });
-  expect(ids(store)).toEqual(["hc.t1", "hc.vps/t8"]);
+  expect(ids(store)).toEqual(["hc.mac/t7", "hc.t1", "hc.vps/t8"]);
+  expect(mirrorOfIn(store, "hc.mac/t7")).toEqual({ machine: "mac", terminal: "t7" });
+  // An added machine that is NOT a relay is filed under its machine as before.
+  expect(mirrorOfIn(store, "hc.vps/t8")).toBeNull();
+  expect(mirrorOfIn(store, "hc.t1")).toBeNull();
   c.onEvent({ seq: 2, terminal: "mac/t9", type: "created", machine: "mac", data: term("mac/t9") } as never);
-  expect(store.has("hc.mac/t9")).toBe(false);
-  expect([...sup.hiddenMachines()]).toEqual(["mac"]);
+  expect(mirrorOfIn(store, "hc.mac/t9")).toEqual({ machine: "mac", terminal: "t9" });
+  // An event that rebuilds the agent from its record keeps the mark.
+  c.onEvent({ seq: 3, terminal: "mac/t7", type: "labels", machine: "mac", data: { labels: { "herdr.tab": "x" }, record: term("mac/t7", "blocked") } } as never);
+  expect(mirrorOfIn(store, "hc.mac/t7")).toEqual({ machine: "mac", terminal: "t7" });
+  c.onEvent({ seq: 4, terminal: "mac/t7", type: "status", machine: "mac", data: { status: { state: "working", app: "claude" }, records: {}, reported: true } } as never);
+  expect(store.snapshot().find((a) => a.agentId === "hc.mac/t7")).toMatchObject({ state: "working", mirrorOf: { machine: "mac", terminal: "t7" } });
   sup.stop();
 });
 
-test("a failed machine list hides unknown machines, then a later list publishes the non-relay ones", async () => {
+test("a relay machine's agents stay out under scope local, like any other machine's", async () => {
   const c = new FakeClient();
-  const relay = { name: "mac", host: "m", id: "i", state: "connected", target: "/usr/local/bin/paddock pipe https://mac.example-team.ts.net", temporary: true, via: true, version: "1" };
-  const vps = { name: "vps", host: "v", id: "v", state: "connected", target: "ssh://vps.example-team.ts.net", version: "1" };
-  c.machines = [relay, vps];
+  c.machines = [RELAY];
+  const { store, sup } = setup([c], 10, "local");
+  sup.start(); await tick();
+  c.onSnapshot({ channel: null, seq: 1, terminals: [term("t1"), term("mac/t7")] });
+  c.onEvent({ seq: 2, terminal: "mac/t9", type: "created", machine: "mac", data: term("mac/t9") } as never);
+  expect(ids(store)).toEqual(["hc.t1"]);
+  sup.stop();
+});
+
+test("a terminal on a machine not yet known is held back until the list says how to mark it, never published unmarked", async () => {
+  const c = new FakeClient();
+  c.machines = [RELAY];
+  let open!: () => void;
+  c.listGate = new Promise<void>((r) => { open = r; });
+  const { store, deltas, sup } = setup([c]);
+  sup.start(); await tick();
+  c.onSnapshot({ channel: null, seq: 1, terminals: [term("t1"), term("mac/t7")] });
+  c.onEvent({ seq: 2, terminal: "mac/t9", type: "created", machine: "mac", data: term("mac/t9") } as never);
+  expect(ids(store)).toEqual(["hc.t1"]);
+  open(); await tick();
+  expect(ids(store)).toEqual(["hc.mac/t7", "hc.mac/t9", "hc.t1"]);
+  // No delta ever carried a mac agent without its mark.
+  for (const d of deltas) {
+    for (const a of d.upserted) if (a.machine === "mac") expect(a.mirrorOf).toEqual({ machine: "mac", terminal: a.agentId.slice("hc.mac/".length) });
+  }
+  sup.stop();
+});
+
+test("a failed machine list holds unknown machines back, then a later list publishes them, relays marked", async () => {
+  const c = new FakeClient();
+  c.machines = [RELAY, VPS];
   c.listFails = true;
   const { store, sup } = setup([c]);
   sup.start(); await tick();
@@ -225,6 +275,39 @@ test("a failed machine list hides unknown machines, then a later list publishes 
   // The next terminal seen on an unknown machine retries the list.
   c.onEvent({ seq: 2, terminal: "mac/t9", type: "created", machine: "mac", data: term("mac/t9") } as never);
   await tick();
-  expect(ids(store)).toEqual(["hc.t1", "hc.vps/t8"]);
+  expect(ids(store)).toEqual(["hc.mac/t7", "hc.mac/t9", "hc.t1", "hc.vps/t8"]);
+  expect(mirrorOfIn(store, "hc.mac/t9")).toEqual({ machine: "mac", terminal: "t9" });
+  expect(mirrorOfIn(store, "hc.vps/t8")).toBeNull();
+  sup.stop();
+});
+
+test("a relay agent going blocked is not announced here: its own paddock does that", async () => {
+  const c = new FakeClient();
+  c.machines = [RELAY];
+  const telegram: string[] = [];
+  const push: string[] = [];
+  const notifier = new Notifier({
+    settings: {
+      current: () => ({
+        telegram: { token: "1:A", chatId: "555" },
+        notify: { telegram: true, triggers: ["blocked", "done"], settleMs: { blocked: 0, done: 0 }, mutedUntil: null, cooldownMs: 60_000 },
+        publicUrl: "https://paddock.example.com",
+      }),
+    } as never,
+    send: async (text) => { telegram.push(text); return { ok: true, detail: null }; },
+    sendPush: async (p) => { push.push(p.name); },
+  });
+  const store = new AgentStore("dev-box");
+  const sup = new CoreSupervisor({ connect: () => c as never, store, onDelta: (d) => notifier.observe(d), retryMs: 10 });
+  sup.start(); await tick();
+  c.onSnapshot({ channel: null, seq: 1, terminals: [term("mac/t7", "working"), term("t1", "working")] });
+  c.onEvent({ seq: 2, terminal: "mac/t7", type: "status", machine: "mac", data: { status: { state: "blocked", app: "claude" }, records: {}, reported: true } } as never);
+  await Bun.sleep(10);
+  expect(telegram).toEqual([]);
+  expect(push).toEqual([]);
+  // The same transition on this machine's agent still rings.
+  c.onEvent({ seq: 3, terminal: "t1", type: "status", data: { status: { state: "blocked", app: "claude" }, records: {}, reported: true } } as never);
+  await Bun.sleep(10);
+  expect(push).toEqual(["agent-t1"]);
   sup.stop();
 });

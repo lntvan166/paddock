@@ -206,10 +206,16 @@ render.
 ### 4.5 The desktop's own paddock
 
 paddock's adapter already lists agents of added hc machines when its
-`agents.machines` scope is `"all"`. A relay machine must never be listed by the
-desktop's paddock (the phone would see the laptop's agents twice, once through
-each paddock). Recognised by its hc machine record: `temporary` and `via`
-naming `paddock pipe`. *(builder-check call)*
+`agents.machines` scope is `"all"`. A relay machine is recognised by its hc
+machine record: `via` naming `paddock pipe`. *(builder-check call)*
+
+*Amended 2026-12-15:* the desktop's paddock first hid every relay machine (the
+phone would otherwise see the laptop's agents twice, once through each
+paddock). That left a phone that uses only the desktop's paddock with none of
+the laptop's agents, so a relay machine is now listed like any added machine
+under `"all"`, each agent marked `mirrorOf` with its machine: it sits in that
+machine's own section, outside every local count, and is never announced here,
+exactly as the mod's attach tabs below are.
 
 The mod's `hc attach` tabs are local terminals, so the desktop's paddock does
 list them: it files each in its own section per remote machine (titled with the

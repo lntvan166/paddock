@@ -11,7 +11,7 @@ import type { CoreEvent, CoreListResult, CoreSubscribeResult, CoreTerminal, Core
 import { coreId } from "@shared/origin";
 import type { Agent, HealthBody, MachineScope } from "@shared/types";
 import type { AgentStore, Delta } from "@server/state/store";
-import { applyCoreEvent, coreJournalSession, inScope, machineOf, relayMachines, toCoreAgent, toHarness } from "./adapter";
+import { applyCoreEvent, coreJournalSession, inScope, isRemoteTerminal, machineOf, relayMachines, relayMirror, toCoreAgent, toHarness } from "./adapter";
 import type { HerdrAgentSession } from "@shared/herdr-api";
 import type { CoreClient } from "./socket";
 
@@ -61,8 +61,9 @@ export class CoreSupervisor {
   private records = new Map<string, CoreTerminal>();
   /** Each document's version as its last `doc` event said. */
   private docVersions = new Map<string, number>();
-  /** Machines reached through `paddock pipe`, from the latest `terminal.list`. */
-  private hidden: ReadonlySet<string> = new Set();
+  /** Machines reached through `paddock pipe`, from the latest `terminal.list`:
+   *  their agents are listed marked `mirrorOf` (see `relayMirror`). */
+  private relays: ReadonlySet<string> = new Set();
   /** Machine names the latest successful `terminal.list` named. */
   private knownMachines = new Set<string>();
   private refreshing = false;
@@ -96,16 +97,13 @@ export class CoreSupervisor {
     this.publish(this.o.store.replaceAll(this.agentsFrom([...this.records.values()]), this.now(), "core"));
   }
 
-  /** Machines this paddock never lists (reached through `paddock pipe`). */
-  hiddenMachines(): ReadonlySet<string> {
-    return this.hidden;
-  }
-
   /**
    * Re-read the machine list (`terminal.list`) for its relay machines, then
-   * apply it to what is already known. One in flight at a time. On failure it
-   * logs and marks nothing known, so the next terminal seen on a machine not
-   * yet known asks again; until a list succeeds such terminals stay held back.
+   * apply it to what is already known: the store is rebuilt from the records,
+   * so terminals held back are published now, marked. One in flight at a
+   * time. On failure it logs and marks nothing known, so the next terminal
+   * seen on a machine not yet known asks again; until a list succeeds such
+   * terminals stay held back.
    */
   private refreshMachines(): void {
     const client = this.client;
@@ -117,13 +115,13 @@ export class CoreSupervisor {
         const res = await client.request<CoreListResult>("terminal.list", {});
         if (id !== this.attemptId) return;
         const machines = res.machines ?? [];
-        this.hidden = relayMachines(machines);
+        this.relays = relayMachines(machines);
         this.knownMachines = new Set(machines.map((m) => m.name));
         if (this.up) {
           this.publish(this.o.store.replaceAll(this.agentsFrom([...this.records.values()]), this.now(), "core"));
         }
       } catch (e) {
-        console.info(`herdr-core: could not read the machine list (${(e as Error).message}); terminals on machines not yet known stay hidden`);
+        console.info(`herdr-core: could not read the machine list (${(e as Error).message}); terminals on machines not yet known stay held back`);
       } finally {
         this.refreshing = false;
       }
@@ -133,15 +131,31 @@ export class CoreSupervisor {
   /**
    * Whether a terminal is shown. A terminal on a machine the last successful
    * list did not name is held back (and a list is asked for): it might be
-   * another paddock's relay, which must never reach the store, even briefly.
+   * another paddock's relay, whose agents must never reach the store
+   * unmarked, even briefly — the notifier would announce them a second time.
    */
   private shown(scope: MachineScope, address: string, machine?: string | null): boolean {
+    if (!inScope(scope, address, machine)) return false;
     const name = machine || machineOf(address);
     if (name && !this.knownMachines.has(name)) {
       this.refreshMachines();
       return false;
     }
-    return inScope(scope, address, machine, this.hidden);
+    return true;
+  }
+
+  /**
+   * `a` with the mark the relay set gives it. Only another machine's agent
+   * is touched: a tab on THIS machine keeps the mirror its argv gave it.
+   * Applied to every agent on its way into the store, because the relay set
+   * can change after an agent was built.
+   */
+  private marked(a: Agent, address: string): Agent {
+    if (!isRemoteTerminal(address)) return a;
+    const mirror = relayMirror(address, this.relays);
+    const same = mirror === null ? !a.mirrorOf
+      : a.mirrorOf?.machine === mirror.machine && a.mirrorOf.terminal === mirror.terminal;
+    return same ? a : { ...a, mirrorOf: mirror };
   }
 
   /** The agents among `terms` that the current scope shows. */
@@ -155,7 +169,7 @@ export class CoreSupervisor {
       if (!a) continue;
       // An agent already in the store keeps what the store knows of it.
       const had = prev.get(a.agentId);
-      agents.push(had ?? a);
+      agents.push(this.marked(had ?? a, t.address));
     }
     return agents;
   }
@@ -282,7 +296,7 @@ export class CoreSupervisor {
     this.detail = reason;
     this.up = false;
     this.records.clear();
-    this.hidden = new Set();
+    this.relays = new Set();
     this.knownMachines = new Set();
     this.seq = -1;
     this.publish(this.o.store.removeOrigin("core"));
@@ -304,7 +318,7 @@ export class CoreSupervisor {
     for (const t of s.terminals) {
       if (!this.shown(scope, t.address)) continue;
       const a = toCoreAgent(t, this.o.store.hostId);
-      if (a) agents.push(a);
+      if (a) agents.push(this.marked(a, t.address));
     }
     this.publish(this.o.store.replaceAll(agents, this.now(), "core"));
     if (!this.up) {
@@ -361,7 +375,8 @@ export class CoreSupervisor {
     // out of scope it never becomes an agent.
     if (!this.shown(this.applied, term, e.machine)) return;
 
-    const next = applyCoreEvent(prev, ev, record, { hostId: store.hostId, now: this.now() });
+    const built = applyCoreEvent(prev, ev, record, { hostId: store.hostId, now: this.now() });
+    const next = built && this.marked(built, term);
     if (!next) {
       const d = store.remove(id);
       if (d) this.o.onDelta(d);

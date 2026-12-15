@@ -556,12 +556,11 @@ test("the prompt parsers get the mirror's screen, colours kept: the current ques
 // ---- putting a file for a MIRROR agent ---------------------------------------
 //
 // A mirror is a tab on this machine running `paddock attach mac/t7`. The file
-// must land beside `mac/t7`, which scope (`local`) or relay-hiding (`mac` is
-// reached through `paddock pipe`) would otherwise refuse. The one exception is
-// that exact address, while a live local tab is attached to it — never a
+// must land beside `mac/t7`, which scope (`local`) would otherwise refuse.
+// The one exception is that exact address, while a live local tab is attached to it — never a
 // general way to write to any remote terminal.
 
-function scoped(terminals: unknown[], opts: { scope?: "local" | "all"; hidden?: string[] } = {}) {
+function scoped(terminals: unknown[], opts: { scope?: "local" | "all" } = {}) {
   const core = fakeCore((m, p) => {
     if (m === "terminal.list") return { hidden_finished: 0, machines: [], terminals };
     if (m === "terminal.put") return { path: `/remote/files/${p.terminal}/${p.name}` };
@@ -570,7 +569,6 @@ function scoped(terminals: unknown[], opts: { scope?: "local" | "all"; hidden?: 
   const a = createCoreActions(() => core.client, fakeApp(false).app, {
     sleep: async () => {},
     scope: () => opts.scope ?? "all",
-    hidden: () => new Set(opts.hidden ?? []),
   });
   return { a, calls: core.calls };
 }
@@ -584,8 +582,10 @@ test("a put to a remote terminal a local tab mirrors is allowed under `local`", 
   expect(calls.filter((c) => c.method === "terminal.put").map((c) => c.params.terminal)).toEqual(["mac/t7"]);
 });
 
-test("a put to a mirrored terminal on a RELAY machine is allowed", async () => {
-  const { a, calls } = scoped([mirrorTab], { hidden: ["mac"] });
+test("a put to a terminal on a RELAY machine is allowed under `all`, mirrored or not", async () => {
+  // Relay machines are no longer hidden: under `all` their terminals are in
+  // scope like any added machine's, so no mirror tab is needed.
+  const { a, calls } = scoped([]);
   await a.putImage("hc.mac/t7", "x.pdf", new Uint8Array([1]));
   expect(calls.some((c) => c.method === "terminal.put" && c.params.terminal === "mac/t7")).toBe(true);
 });

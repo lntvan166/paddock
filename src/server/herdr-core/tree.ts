@@ -2,7 +2,7 @@ import type { CoreListResult, CoreTerminal } from "@shared/herdr-core-api";
 import { coreId } from "@shared/origin";
 import type { MachineScope, Space, SpaceTree, Tab, TreePane } from "@shared/types";
 import { tildeise } from "@server/paths";
-import { inScope, relayMachines, spaceLabel, toHarness, toState } from "./adapter";
+import { inScope, spaceLabel, toHarness, toState } from "./adapter";
 import type { CoreClient } from "./socket";
 
 /**
@@ -196,8 +196,6 @@ function sayOnce(msg: string): void {
  */
 export interface CoreSpacesSource {
   terminals: () => CoreTerminal[] | null;
-  /** Relay machines (`relayMachines`) as the supervisor last saw them. */
-  hidden?: () => ReadonlySet<string>;
   docVersion: (name: string) => number | null;
 }
 
@@ -243,10 +241,8 @@ export async function readCoreSpaces(
     if (readLayout(layout) === null) sayOnce("herdr-core: the herdr-app layout has an unknown shape; naming app spaces by folder");
   }
   // Another machine's terminals are left out under `local`, exactly as the
-  // supervisor leaves them out of the store.
-  // A list read from the core says which machines are relays; one served from
-  // the supervisor's records carries none, so its last known set stands in.
-  const hidden = known !== null ? (source?.hidden?.() ?? new Set<string>()) : relayMachines(list.value.machines ?? []);
-  const terminals = list.value.terminals.filter((t) => inScope(scope, t.address, null, hidden));
+  // supervisor leaves them out of the store. A relay machine's are no
+  // exception: its spaces read like any added machine's.
+  const terminals = list.value.terminals.filter((t) => inScope(scope, t.address));
   return toCoreSpaceTree(terminals, layout, home);
 }
