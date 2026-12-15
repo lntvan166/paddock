@@ -42,19 +42,25 @@ in agent-cards' type sizes and tokens.
 
 An agent that cannot be opened from here stays listed, faded, not clickable, with the reason in
 place of its task: one paddock's herdr runs without herdr-core ("not a herdr-core agent"), or one
-on a machine the remote itself reaches (`hc.vps/t7`: one hop only). While the remote is
+on a machine the remote itself reaches (`hc.vps/t7`: one hop only), or an id that is not a
+plain terminal id ("unexpected agent id": only `t` and lowercase letters or digits, because the
+address can be typed into a shell). While the remote is
 unreachable the last list stays, faded.
 
 ## How it behaves
 
-- Click a row: if a local terminal is attached to `mac/t7` now (its `foreground.argv` is
-  `hc attach mac/t7`), it is focused (`pane.focus`). If a tab was started with that attach and
-  the attach has ended, the tab still holds a shell: Herdr starts a tab's argv inside the
-  person's shell (`zsh -ic '"$@"; exec "$0" -i' zsh hc attach mac/t7`), so an ended attach
-  leaves an interactive shell, and the pane does NOT close. The mod types `hc attach mac/t7`
-  into that shell (`hc send`) and focuses it. Otherwise a tab named after the agent opens in the local space named `mac` (`tab.new`; only a
-  space someone named, not one that reads `mac` after its folder), or that space is made with it
-  (`space.new`). Clicking again focuses, never duplicates.
+- Click a row. Herdr starts a tab's argv inside the person's shell
+  (`zsh -ic '"$@"; exec "$0" -i' zsh hc attach mac/t7`), so when the attach ends the tab keeps
+  an interactive shell and the pane does NOT close. The mod looks for a tab started that way:
+  - attached now (`foreground.argv` is `hc attach mac/t7`), or still starting (no foreground
+    yet): focused (`pane.focus`);
+  - the attach ended and the wrapper's shell is in the foreground, idle: `hc attach 'mac/t7'`
+    is typed into it (`hc send`, each word single-quoted) and it is focused;
+  - something else runs in that shell (vim, ssh): left alone, never typed into.
+
+  Otherwise a tab named after the agent opens in the local space named `mac` (`tab.new`; only
+  a space someone named, not one that reads `mac` after its folder), or that space is made with
+  it (`space.new`). Clicking again focuses, never duplicates.
 - `GET <url>/api/agents` every 3 seconds while the window is focused, every 15 otherwise, with
   `If-None-Match` when it has an `ETag` (a `304` costs no body). While the remote is
   unreachable the interval doubles, up to 60 seconds, and failures are logged only when the

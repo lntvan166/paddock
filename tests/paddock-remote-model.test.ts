@@ -24,10 +24,23 @@ test("attachAddress maps hc agents, refuses nested and foreign ids", () => {
   expect(attachAddress("herdr.w1:p2", "mac")).toBeNull();
 });
 
+test("attachAddress refuses ids and machines a shell would read as code", () => {
+  for (const id of ["hc.t7;rm", "hc.$(x)", "hc.", "", "hc.t7 x", "hc.T7", "hc.7"]) {
+    expect(attachAddress(id, "mac")).toBeNull();
+  }
+  expect(attachAddress("hc.t6r", "mac")).toBe("mac/t6r");
+  expect(attachAddress("hc.t7", "mac;x")).toBeNull();
+  expect(attachAddress("hc.t7", "")).toBeNull();
+});
+
 test("notOpenableReason explains why", () => {
   expect(notOpenableReason("hc.t7")).toBeNull();
   expect(notOpenableReason("hc.vps/t7")).toBe("on a machine the remote reaches");
   expect(notOpenableReason("herdr.w1:p2")).toBe("not a herdr-core agent");
+  expect(notOpenableReason("hc.t7;rm")).toBe("unexpected agent id");
+  expect(notOpenableReason("hc.$(x)")).toBe("unexpected agent id");
+  expect(notOpenableReason("hc.")).toBe("unexpected agent id");
+  expect(notOpenableReason("")).toBe("not a herdr-core agent");
 });
 
 // The shape Herdr really gives a tab it started: argv wrapped in the user's shell, and what runs
@@ -36,40 +49,54 @@ const wrapped = (addr: string) => ["/usr/bin/zsh", "-ic", '"$@"; exec "$0" -i', 
 const live = (address: string, addr: string) => ({ address, argv: wrapped(addr), foreground: { argv: ["hc", "attach", addr] } });
 const stale = (address: string, addr: string) => ({ address, argv: wrapped(addr), foreground: { argv: ["/usr/bin/zsh", "-i"] } });
 
+const started = (address: string, addr: string, foreground: unknown) => ({ address, argv: wrapped(addr), foreground });
+
 test("findAttachTerminal: a live attach is found by its foreground under the shell wrapper", () => {
-  expect(findAttachTerminal([live("t6r", "mac/t7")], "mac/t7")).toEqual({ terminal: "t6r", live: true });
+  expect(findAttachTerminal([live("t6r", "mac/t7")], "mac/t7")).toEqual({ terminal: "t6r", state: "live" });
 });
 
-test("findAttachTerminal: an ended attach (a shell left in the tab) is stale", () => {
-  expect(findAttachTerminal([stale("t6r", "mac/t7")], "mac/t7")).toEqual({ terminal: "t6r", live: false });
+test("findAttachTerminal: an ended attach that left the wrapper's shell idle is a shell", () => {
+  expect(findAttachTerminal([stale("t6r", "mac/t7")], "mac/t7")).toEqual({ terminal: "t6r", state: "shell" });
 });
 
-test("findAttachTerminal prefers a live match over a stale one", () => {
-  expect(findAttachTerminal([stale("a", "mac/t7"), live("b", "mac/t7")], "mac/t7")).toEqual({ terminal: "b", live: true });
+test("findAttachTerminal: no foreground yet is a tab still starting", () => {
+  expect(findAttachTerminal([started("a", "mac/t7", null)], "mac/t7")).toEqual({ terminal: "a", state: "starting" });
+  expect(findAttachTerminal([{ address: "b", argv: wrapped("mac/t7") }], "mac/t7")).toEqual({ terminal: "b", state: "starting" });
 });
 
-test("findAttachTerminal: no match for other addresses, extra args, or no argv", () => {
+test("findAttachTerminal skips a tab running something else in the leftover shell", () => {
+  expect(findAttachTerminal([started("a", "mac/t7", { argv: ["vim", "notes.md"] })], "mac/t7")).toBeNull();
+  expect(findAttachTerminal([started("a", "mac/t7", { argv: ["ssh", "dev-box"] })], "mac/t7")).toBeNull();
+});
+
+test("findAttachTerminal prefers live, then starting, then shell", () => {
+  expect(findAttachTerminal([stale("a", "mac/t7"), live("b", "mac/t7")], "mac/t7")).toEqual({ terminal: "b", state: "live" });
+  expect(findAttachTerminal([stale("a", "mac/t7"), started("c", "mac/t7", null)], "mac/t7")).toEqual({ terminal: "c", state: "starting" });
+});
+
+test("findAttachTerminal: no match for other addresses, extra args, an attach inside another command, or no argv", () => {
   const terminals = [
     live("a", "mac/t8"),
     { address: "b", argv: [...wrapped("mac/t7"), "--ro"], foreground: { argv: ["hc", "attach", "mac/t7", "--ro"] } },
     { address: "c", argv: null, foreground: null },
     { address: "d" },
+    // `ssh dev-box hc attach mac/t7` ends with the attach, but not after the wrapper's $0.
+    { address: "e", argv: ["/usr/bin/zsh", "-ic", '"$@"; exec "$0" -i', "/usr/bin/zsh", "ssh", "dev-box", "hc", "attach", "mac/t7"], foreground: { argv: ["/usr/bin/zsh", "-i"] } },
   ];
   expect(findAttachTerminal(terminals, "mac/t7")).toBeNull();
   expect(findAttachTerminal([], "mac/t7")).toBeNull();
 });
 
-test("planOpen: focus a live attach, reattach a stale one, else tab in the space, else new space", () => {
+test("planOpen: focus live or starting, reattach an idle shell, else tab in the space, else new space", () => {
   const argv = ["hc", "attach", "mac/t7"];
   const spaces = [{ id: "s1", name: "work" }, { id: "s2", name: "mac" }];
-  expect(planOpen({ address: "mac/t7", spaceName: "mac", spaces, terminals: [live("x", "mac/t7")] }))
-    .toEqual({ kind: "focus", terminal: "x" });
-  expect(planOpen({ address: "mac/t7", spaceName: "mac", spaces, terminals: [stale("y", "mac/t7")] }))
-    .toEqual({ kind: "reattach", terminal: "y", argv });
-  expect(planOpen({ address: "mac/t7", spaceName: "mac", spaces, terminals: [] }))
-    .toEqual({ kind: "tab", space: "s2", argv });
-  expect(planOpen({ address: "mac/t7", spaceName: "mac", spaces: [spaces[0]], terminals: [] }))
-    .toEqual({ kind: "space", name: "mac", argv });
+  const plan = (terminals: unknown[], sp = spaces) => planOpen({ address: "mac/t7", spaceName: "mac", spaces: sp, terminals });
+  expect(plan([live("x", "mac/t7")])).toEqual({ kind: "focus", terminal: "x" });
+  expect(plan([started("x", "mac/t7", null)])).toEqual({ kind: "focus", terminal: "x" });
+  expect(plan([stale("y", "mac/t7")])).toEqual({ kind: "reattach", terminal: "y", argv });
+  expect(plan([started("z", "mac/t7", { argv: ["vim"] })])).toEqual({ kind: "tab", space: "s2", argv });
+  expect(plan([])).toEqual({ kind: "tab", space: "s2", argv });
+  expect(plan([], [spaces[0]!])).toEqual({ kind: "space", name: "mac", argv });
 });
 
 test("headerState precedence and lines", () => {

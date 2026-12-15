@@ -31,6 +31,12 @@ function failure(r) {
   return text || `exited with code ${r.code}`;
 }
 
+/**
+ * One word for a POSIX shell, single-quoted. The address is already limited to safe characters
+ * by attachAddress; this is the second fence, because the line is typed into a live shell.
+ */
+const shellWord = (w) => `'${String(w).replace(/'/g, "'\\''")}'`;
+
 /** As agent-cards writes it: <1m, 12m, 3h, 2d. */
 function duration(ms) {
   const m = Math.floor(ms / 60000);
@@ -120,7 +126,9 @@ export default class PaddockRemote extends View {
     if (text !== null) {
       try {
         const j = JSON.parse(text);
-        if (typeof j?.url === "string" && j.url && typeof j?.machine === "string" && j.machine) {
+        if (typeof j?.machine === "string" && j.machine && !/^[a-z0-9][a-z0-9-]*$/.test(j.machine)) {
+          this.configError = `${path} names machine '${j.machine}', which is not a usable hc machine name`;
+        } else if (typeof j?.url === "string" && j.url && typeof j?.machine === "string" && j.machine) {
           next = { url: j.url.replace(/\/+$/, ""), machine: j.machine };
         } else this.configError = `${path} has no url and machine; run: paddock remote add <url>`;
       } catch (e) { this.configError = `${path} is not valid JSON (${message(e)})`; }
@@ -233,7 +241,7 @@ export default class PaddockRemote extends View {
       terminals: terminals().map((t) => ({ address: t.address, argv: t.argv, foreground: t.foreground })),
     });
     if (plan.kind === "focus") run("pane.focus", { terminal: plan.terminal });
-    else if (plan.kind === "reattach") this.reattach(plan.terminal, plan.argv.join(" "), cx);
+    else if (plan.kind === "reattach") this.reattach(plan.terminal, plan.argv.map(shellWord).join(" "), cx);
     else if (plan.kind === "tab") run("tab.new", { space: plan.space, name: a.name, argv: plan.argv, focus: true });
     else run("space.new", { name: plan.name, tab: a.name, argv: plan.argv });
   }

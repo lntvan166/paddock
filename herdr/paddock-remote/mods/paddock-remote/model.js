@@ -20,17 +20,20 @@ export function groupAgents(agents) {
   })).filter((g) => g.agents.length > 0);
 }
 
+// What an address may be made of. It is typed into a shell when a tab is reattached, and the
+// agent id comes from the remote, so anything else (`hc.t7;cmd`, `hc.$(cmd)`) is refused.
+const TERMINAL_ID = /^t[0-9a-z]+$/;
+const MACHINE_NAME = /^[a-z0-9][a-z0-9-]*$/;
+
 /**
- * `hc.t7` -> `<machine>/t7`. Nested (`hc.vps/t7`) and non-hc ids cannot be attached.
+ * `hc.t7` -> `<machine>/t7`. Nested (`hc.vps/t7`), non-hc and malformed ids cannot be attached.
  * @param {string} agentId
  * @param {string} machine
  * @returns {string | null}
  */
 export function attachAddress(agentId, machine) {
-  if (!agentId.startsWith("hc.")) return null;
-  const terminal = agentId.slice(3);
-  if (terminal === "" || terminal.includes("/")) return null;
-  return `${machine}/${terminal}`;
+  if (notOpenableReason(agentId) !== null || !MACHINE_NAME.test(machine)) return null;
+  return `${machine}/${agentId.slice(3)}`;
 }
 
 /**
@@ -39,49 +42,65 @@ export function attachAddress(agentId, machine) {
  */
 export function notOpenableReason(agentId) {
   if (!agentId.startsWith("hc.")) return "not a herdr-core agent";
-  if (agentId.slice(3).includes("/")) return "on a machine the remote reaches";
+  const terminal = agentId.slice(3);
+  if (terminal.includes("/")) return "on a machine the remote reaches";
+  if (!TERMINAL_ID.test(terminal)) return "unexpected agent id";
   return null;
 }
 
-/** `b` equals the last `b.length` items of `a`. */
-function endsWith(a, b) {
-  if (!Array.isArray(a) || a.length < b.length) return false;
-  const off = a.length - b.length;
-  return b.every((v, i) => a[off + i] === v);
-}
+const base = (p) => String(p).split("/").pop().replace(/^-/, "");
 
 /**
- * The local terminal for `hc attach <address>`. Herdr wraps a tab's argv in the user's shell
- * (`[shell, "-ic", "\"$@\"; exec \"$0\" -i", shell, "hc", "attach", address]`), so `argv` only
- * ENDS with the attach; what runs now is `foreground.argv`. Live: the attach is the foreground.
- * Stale: the attach ended and the wrapper's `exec "$0" -i` left a shell in the tab. A live match
- * wins over a stale one.
+ * The local terminal for `hc attach <address>`.
+ *
+ * Herdr wraps a tab's argv in the user's shell: `[shell, "-ic", "\"$@\"; exec \"$0\" -i", shell,
+ * "hc", "attach", address]`. So `argv` only ENDS with the attach (with the wrapper's `$0`, equal
+ * to `argv[0]`, just before it); what runs now is `foreground.argv`. A terminal is:
+ * - `live`: the attach is the foreground;
+ * - `starting`: started as the attach, no foreground known yet (a tab just opened);
+ * - `shell`: started as the attach, which ended; the wrapper's `exec "$0" -i` left the shell in
+ *   the foreground, idle, so the attach can be typed into it;
+ * - skipped: started as the attach, and something else runs now (vim, ssh, ...): never typed into.
+ * Preference: live, then starting, then shell.
  * @param {LocalTerminal[]} terminals
  * @param {string} address
- * @returns {{terminal: string, live: boolean} | null}
+ * @returns {{terminal: string, state: "live" | "starting" | "shell"} | null}
  */
 export function findAttachTerminal(terminals, address) {
   const want = ["hc", "attach", address];
-  let stale = null;
+  const same = (a) => Array.isArray(a) && a.length === want.length && a.every((v, i) => v === want[i]);
+  const RANK = { live: 3, starting: 2, shell: 1 };
+  let best = null;
   for (const t of terminals) {
     const fg = t.foreground?.argv;
-    if (Array.isArray(fg) && fg.length === want.length && fg.every((v, i) => v === want[i])) {
-      return { terminal: t.address, live: true };
+    let state = null;
+    if (same(fg)) state = "live";
+    else if (startedAsAttach(t.argv, want)) {
+      if (!Array.isArray(fg) || fg.length === 0) state = "starting";
+      else if (base(fg[0]) === base(t.argv[0])) state = "shell";
     }
-    if (stale === null && endsWith(t.argv, want)) stale = { terminal: t.address, live: false };
+    if (state && (!best || RANK[state] > RANK[best.state])) best = { terminal: t.address, state };
   }
-  return stale;
+  return best;
+}
+
+/** argv is Herdr's shell wrapper around exactly `want`: it ends with `[$0, ...want]`, $0 = argv[0]. */
+function startedAsAttach(argv, want) {
+  if (!Array.isArray(argv) || argv.length < want.length + 2) return false;
+  const off = argv.length - want.length;
+  return argv[off - 1] === argv[0] && want.every((v, i) => argv[off + i] === v);
 }
 
 /**
- * focus: a tab already attached. reattach: a tab whose attach ended (attach again in it).
- * tab: a new tab in the space named `spaceName`. space: that space, made with the tab.
+ * focus: a tab attached now, or one still starting. reattach: a tab whose attach ended and left
+ * an idle shell (attach again in it). tab: a new tab in the space named `spaceName`. space: that
+ * space, made with the tab.
  * @param {{address: string, spaceName: string, spaces: {id: string, name: string}[], terminals: LocalTerminal[]}} o
  */
 export function planOpen(o) {
   const argv = ["hc", "attach", o.address];
   const found = findAttachTerminal(o.terminals, o.address);
-  if (found?.live) return { kind: "focus", terminal: found.terminal };
+  if (found && found.state !== "shell") return { kind: "focus", terminal: found.terminal };
   if (found) return { kind: "reattach", terminal: found.terminal, argv };
   const space = o.spaces.find((s) => s.name === o.spaceName);
   if (space) return { kind: "tab", space: space.id, argv };

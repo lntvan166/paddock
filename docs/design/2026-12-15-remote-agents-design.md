@@ -164,13 +164,17 @@ render.
   one-line reason when not reachable.
 - **Open:** maps `agentId` `hc.t7` → `<machine>/t7` (agents whose id is not
   `hc.`-prefixed — terminal-herdr agents — are listed but not openable, with a
-  muted reason). Then:
+  muted reason; so are ids that are not a plain terminal id `t[0-9a-z]+`,
+  because the address may be typed into a shell). Then:
   - if a local terminal is attached now (`terminals()` `foreground.argv` is
-    `hc attach <machine>/t7`), focus it;
+    `hc attach <machine>/t7`), or was started as that attach and has no
+    foreground yet (still starting), focus it;
   - else if a tab was started as that attach and it has ended (its `argv` ENDS
-    with `hc attach <machine>/t7`: Herdr wraps a tab's argv in the user's shell,
-    `zsh -ic '"$@"; exec "$0" -i' zsh hc attach …`, so the tab now holds a
-    shell), type the attach into it with `hc send` and focus it;
+    with `$0 hc attach <machine>/t7`: Herdr wraps a tab's argv in the user's
+    shell, `zsh -ic '"$@"; exec "$0" -i' zsh hc attach …`) and the wrapper's
+    shell is idle in the foreground, type the attach into it, each word
+    single-quoted, with `hc send` and focus it. If another program runs in that
+    shell (vim, ssh), it is never typed into: a new tab opens instead;
   - agents whose id carries a machine of the remote's own (`hc.vps/t7`, when the
     remote paddock is set to show all machines) are listed but not openable,
     with a muted reason: v1 attaches one hop only;
