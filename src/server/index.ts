@@ -41,6 +41,7 @@ import { startTailnetListener, tailnetHosts } from "@server/tailscale/listener";
 import { runTailscale, runTailscaleOff } from "@server/tailscale/command";
 import { spawnRun } from "@server/lifecycle/service/run";
 import { resolvePaddockPath, runRemoteAdd, runRemoteRm } from "@server/remote/command";
+import { runAttach } from "@server/remote/attach";
 import { runPipe } from "@server/remote/pipe";
 import { buildIdFrom } from "@server/build-id";
 import { EMBEDDED } from "@server/embedded";
@@ -274,6 +275,25 @@ if (command === "pipe") {
       process.stdout.write(b, (err) => (err ? rej(err) : res()));
     }),
     stderr: warn,
+  }));
+}
+
+/**
+ * `paddock attach <machine>/<tN>` — the paddock-remote mod's tab program: `hc
+ * attach` with retries, and the tab closed when the attach ends for real.
+ */
+if (command === "attach") {
+  let stopping = false;
+  process.on("SIGINT", () => { stopping = true; process.exit(130); });
+  process.exit(await runAttach({
+    address: args[0] ?? "",
+    spawn: async (argv) => {
+      const child = Bun.spawn(argv, { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+      return await child.exited;
+    },
+    sleep: (ms) => (stopping ? Promise.resolve() : Bun.sleep(ms)),
+    stderr: warn,
+    env: process.env,
   }));
 }
 

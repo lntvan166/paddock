@@ -175,6 +175,13 @@ render.
   `hc.`-prefixed — terminal-herdr agents — are listed but not openable, with a
   muted reason; so are ids that are not a plain terminal id `t[0-9a-z]+`,
   because the address may be typed into a shell). Then:
+  - *(since 0.18.1)* a tab runs `paddock attach <machine>/t7`, not `hc attach`:
+    hc gives up on a line lost for long (seen live: "lost the core"), which left
+    the tab at a bare shell where the person's shell startup ran (a project's
+    `.zshrc` hook started its own tool in the tab). `paddock attach` retries a
+    non-zero `hc attach` (2 s doubling to 30 s, Ctrl-C stops), and when the
+    attach ends for real (exit 0) runs `hc kill $HC_TERMINAL_ID` so the tab
+    closes. Tabs open in `$HOME`. Both forms below are recognised;
   - if a local terminal is attached now (`terminals()` `foreground.argv` is
     `hc attach <machine>/t7`), or was started as that attach and has no
     foreground yet (still starting), focus it;
@@ -216,7 +223,8 @@ the remote's paddock already does (`Agent.mirrorOf`).
   tabs show hc's own detach/reconnect behaviour.
 - Remote agent ends or the attach is detached: the attach exits and the shell
   wrapper's `exec "$0" -i` leaves an interactive shell in the tab; the pane
-  does not close. Clicking the row again attaches in that same tab (4.4).
+  does not close. Clicking the row again attaches in that same tab (4.4). Since 0.18.1 the tab runs
+  `paddock attach`, which retries and then closes its own tab, so this applies to older tabs only.
 
 ### 4.7 Installing (operator's machine, not part of this repo)
 

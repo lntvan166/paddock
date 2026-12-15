@@ -312,8 +312,10 @@ export default class PaddockRemote extends View {
     this.markOpened(a, cx);
     if (plan.kind === "focus") run("pane.focus", { terminal: plan.terminal });
     else if (plan.kind === "reattach") this.reattach(plan.terminal, plan.argv.map(shellWord).join(" "), cx);
-    else if (plan.kind === "tab") run("tab.new", { space: plan.space, name: a.name, argv: plan.argv, focus: true });
-    else run("space.new", { name: plan.name, tab: a.name, argv: plan.argv });
+    // In home, not the focused terminal's folder: the tab's shell (Herdr runs one after its
+    // program) would otherwise run that folder's startup hooks, as a project's .zshrc may.
+    else if (plan.kind === "tab") run("tab.new", { space: plan.space, name: a.name, argv: plan.argv, folder: home(), focus: true });
+    else run("space.new", { name: plan.name, tab: a.name, argv: plan.argv, folder: home() });
   }
 
   /**

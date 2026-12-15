@@ -79,6 +79,9 @@ export function notOpenableReason(agentId) {
   return null;
 }
 
+/** The programs a tab may attach with: paddock attach (retries), hc attach (older tabs). */
+const ATTACHERS = ["paddock", "hc"];
+
 const base = (p) => String(p).split("/").pop().replace(/^-/, "");
 
 /**
@@ -102,15 +105,17 @@ const base = (p) => String(p).split("/").pop().replace(/^-/, "");
  * @returns {{terminal: string, state: "live" | "starting" | "shell"} | null}
  */
 export function findAttachTerminal(terminals, address) {
-  const want = ["hc", "attach", address];
-  const same = (a) => Array.isArray(a) && a.length === want.length && a.every((v, i) => v === want[i]);
+  // A tab runs `paddock attach <address>` (since 0.18.1: retries, closes the tab at the end), or
+  // `hc attach <address>` (older tabs). Its foreground is either one, by path or by name.
+  const wants = ATTACHERS.map((p) => [p, "attach", address]);
+  const same = (a) => Array.isArray(a) && a.length === 3 && ATTACHERS.includes(base(a[0])) && a[1] === "attach" && a[2] === address;
   const RANK = { live: 3, starting: 2, shell: 1 };
   let best = null;
   for (const t of terminals) {
     const fg = t.foreground?.argv;
     let state = null;
     if (same(fg)) state = "live";
-    else if (startedAsAttach(t.argv, want)) {
+    else if (wants.some((want) => startedAsAttach(t.argv, want))) {
       if (!Array.isArray(fg) || fg.length === 0) state = "starting";
       else if (isLeftoverShell(fg, t.argv[0])) state = "shell";
       else if (base(fg[0]) === base(t.argv[0])) state = "starting";
@@ -140,7 +145,7 @@ function startedAsAttach(argv, want) {
  * @param {{address: string, spaceName: string, spaces: {id: string, name: string}[], terminals: LocalTerminal[]}} o
  */
 export function planOpen(o) {
-  const argv = ["hc", "attach", o.address];
+  const argv = ["paddock", "attach", o.address];
   const found = findAttachTerminal(o.terminals, o.address);
   if (found && found.state !== "shell") return { kind: "focus", terminal: found.terminal };
   if (found) return { kind: "reattach", terminal: found.terminal, argv };

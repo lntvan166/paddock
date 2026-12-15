@@ -406,3 +406,10 @@ test("pipe is a command; its url and hc's trailing remote line are positionals; 
   expect(p.args[0]).toBe("https://mac.example-team.ts.net");
   expect(USAGE).toContain("paddock pipe <url>");
 });
+
+test("attach is a command; its address is the positional; USAGE names it", () => {
+  const p = parseArgs(["attach", "mac/t7"]);
+  expect(p.command).toBe("attach");
+  expect(p.args).toEqual(["mac/t7"]);
+  expect(USAGE).toContain("paddock attach <machine>/<tN>");
+});

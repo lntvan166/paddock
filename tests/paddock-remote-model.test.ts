@@ -130,7 +130,7 @@ test("findAttachTerminal: no match for other addresses, extra args, an attach in
 });
 
 test("planOpen: focus live or starting, reattach an idle shell, else tab in the space, else new space", () => {
-  const argv = ["hc", "attach", "mac/t7"];
+  const argv = ["paddock", "attach", "mac/t7"];
   const spaces = [{ id: "s1", name: "work" }, { id: "s2", name: "mac" }];
   const plan = (terminals: unknown[], sp = spaces) => planOpen({ address: "mac/t7", spaceName: "mac", spaces: sp, terminals });
   expect(plan([live("x", "mac/t7")])).toEqual({ kind: "focus", terminal: "x" });
@@ -197,4 +197,15 @@ test("viewOf publishes what another mod needs to draw and open the remote's agen
     ],
   });
   expect(viewOf({ config: null, head, sleeping: false, busy: false, agents })).toBeNull();
+});
+
+test("a tab the mod opens with paddock attach is found live, starting or as a leftover shell", () => {
+  const W = ["/usr/bin/zsh", "-ic", '"$@"; exec "$0" -i', "/usr/bin/zsh", "paddock", "attach", "mac/t7"];
+  expect(findAttachTerminal([{ address: "p", argv: W, foreground: { argv: ["/path/to/bin/paddock", "attach", "mac/t7"] } }], "mac/t7"))
+    .toEqual({ terminal: "p", state: "live" });
+  expect(findAttachTerminal([{ address: "p", argv: W, foreground: { argv: ["hc", "attach", "mac/t7"] } }], "mac/t7"))
+    .toEqual({ terminal: "p", state: "live" });
+  expect(findAttachTerminal([{ address: "p", argv: W, foreground: null }], "mac/t7")).toEqual({ terminal: "p", state: "starting" });
+  expect(findAttachTerminal([{ address: "p", argv: W, foreground: { argv: ["/usr/bin/zsh", "-i"] } }], "mac/t7")).toEqual({ terminal: "p", state: "shell" });
+  expect(findAttachTerminal([{ address: "p", argv: W, foreground: { argv: ["paddock", "attach", "mac/t8"] } }], "mac/t7")).toBeNull();
 });

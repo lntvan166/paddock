@@ -12,7 +12,7 @@
  */
 export type Command =
   | "serve" | "update" | "start" | "stop" | "status" | "doctor" | "tunnel"
-  | "pair" | "local" | "tailscale" | "mod" | "pipe" | "remote" | "help" | "agent" | "hub"
+  | "pair" | "local" | "tailscale" | "mod" | "pipe" | "remote" | "attach" | "help" | "agent" | "hub"
   | "unknown";
 
 export interface ParsedArgs {
@@ -56,6 +56,7 @@ export const USAGE = [
   "                                 add paddock's panel to the Herdr desktop app, and its",
   "                                 button to the layout the window shows (or <name>)",
   "       paddock pipe <url>        (for hc machine --via) bytes between stdin/stdout and a remote paddock's herdr-core",
+  "       paddock attach <machine>/<tN>  show a remote agent here; retries a lost attach, closes its tab at the end",
   "       paddock remote add <url> [--name <n>]",
   "                                 show a remote paddock's agents in the Herdr app here",
   "                                 (the remote must run `paddock tailscale --allow-remote-terminals`)",
@@ -131,6 +132,7 @@ function commandFor(verb: string | null): Command {
   if (verb === "tailscale") return "tailscale";
   if (verb === "mod") return "mod";
   if (verb === "pipe") return "pipe";
+  if (verb === "attach") return "attach";
   if (verb === "remote") return "remote";
   if (verb === "help") return "help";
   if (RESERVED.has(verb)) return verb as Command;

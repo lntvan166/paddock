@@ -233,14 +233,16 @@ report functions as the human lines, so the two cannot disagree.
 
 The `paddock-remote` mod (`herdr/paddock-remote/`) is its sibling and not part of the server
 either: it reads `remote.json`, polls the remote paddock's `GET /api/agents` (with
-`If-None-Match`), and opens an agent as a local tab running `hc attach <machine>/<t>`. A relay
+`If-None-Match`), and opens an agent as a local tab running `paddock attach <machine>/<t>`
+(`remote/attach.ts`: `hc attach` retried while hc keeps losing the line, then `hc kill
+$HC_TERMINAL_ID` so the tab closes when the attach ends; tabs before 0.18.1 ran `hc attach`). A relay
 machine is never listed by this machine's own paddock: `relayMachines` in
 `herdr-core/adapter.ts` hides a temporary machine whose `--via` runs `paddock … pipe`, whatever
 `agents.machines` says, so the phone does not see the remote's agents twice.
 
 The tab the mod opens is still a terminal on THIS machine, and Claude Code inside it still reports
 its status, so this core lists it as an agent. `mirrorOf` in `herdr-core/adapter.ts` recognises
-one from its argv (`hc attach <machine>/<t>`, bare or inside Herdr's shell wrapper) and sets
+one from its argv (`paddock attach` or `hc attach <machine>/<t>`, bare or inside Herdr's shell wrapper) and sets
 `Agent.mirrorOf`. The dashboard keeps such agents out of this machine's four sections and every
 count (the Finding sentence, the tab bar's needs-you badge: `unmirrored` in `Section.tsx` is the
 one filter) and lists them below, one section per machine titled with its name, in the same

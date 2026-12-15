@@ -104,3 +104,10 @@ test("the dashboard files a mirror under its machine, never under Needs you", as
   const mac = [...host.querySelectorAll("section")].find((s) => s.querySelector(".sec-head")?.textContent?.startsWith("mac"))!;
   expect(mac.textContent).toContain("flaky-test-fix");
 });
+
+test("mirrorOf also reads the paddock attach tab the mod opens now", () => {
+  expect(mirrorOf([...WRAP, "paddock", "attach", "mac/t7"])).toEqual({ machine: "mac", terminal: "t7" });
+  expect(mirrorOf(["paddock", "attach", "mac/t7"])).toEqual({ machine: "mac", terminal: "t7" });
+  expect(mirrorOf(["ssh", "box", "paddock", "attach", "mac/t7"])).toBeNull();
+  expect(mirrorOf([...WRAP, "paddock", "pipe", "mac/t7"])).toBeNull();
+});

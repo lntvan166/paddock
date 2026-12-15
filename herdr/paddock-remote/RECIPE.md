@@ -49,13 +49,17 @@ unreachable the last list stays, faded.
 
 ## How it behaves
 
-- Click a row. Herdr starts a tab's argv inside the person's shell
-  (`zsh -ic '"$@"; exec "$0" -i' zsh hc attach mac/t7`), so when the attach ends the tab keeps
-  an interactive shell and the pane does NOT close. The mod looks for a tab started that way:
-  - attached now (`foreground.argv` is `hc attach mac/t7`), or still starting (no foreground
-    yet): focused (`pane.focus`);
-  - the attach ended and the wrapper's shell is in the foreground, idle: `hc attach 'mac/t7'`
-    is typed into it (`hc send`, each word single-quoted) and it is focused;
+- Click a row. The tab runs `paddock attach mac/t7` (paddock 0.18.1 or later), which runs
+  `hc attach` and, when hc gives up on a lost line, tries again after 2, 4, 8 … up to 30 s
+  (Ctrl-C stops it). When the attach ends for real (the agent exited, or you detached), it ends
+  its own terminal, so the tab closes rather than leaving a shell behind. Tabs open in your home
+  folder, so a project's shell startup hooks don't run in them. The mod looks for a tab already
+  showing that agent (`hc attach` tabs from older versions count too):
+  - attached now (its foreground is `paddock attach mac/t7` or `hc attach mac/t7`), or still
+    starting (no foreground yet): focused (`pane.focus`);
+  - an older tab whose attach ended, with the wrapper's shell idle in the foreground:
+    `paddock attach 'mac/t7'` is typed into it (`hc send`, each word single-quoted) and it is
+    focused;
   - something else runs in that shell (vim, ssh): left alone, never typed into.
 
   Otherwise a tab named after the agent opens in the local space named `mac` (`tab.new`; only

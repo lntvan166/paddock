@@ -102,7 +102,9 @@ const MIRROR_TERMINAL = /^t[0-9a-z]+$/;
 export function mirrorOf(argv: readonly string[] | undefined): { machine: string; terminal: string } | null {
   if (!argv || argv.length < 3) return null;
   const n = argv.length;
-  if (argv[n - 3] !== "hc" || argv[n - 2] !== "attach") return null;
+  // `hc attach`, or `paddock attach` (which runs hc attach with retries; what
+  // the paddock-remote mod opens since 0.18.1).
+  if ((argv[n - 3] !== "hc" && argv[n - 3] !== "paddock") || argv[n - 2] !== "attach") return null;
   if (n !== 3 && !(n >= 5 && argv[n - 4] === argv[0])) return null;
   const target = argv[n - 1]!;
   const i = target.indexOf("/");
