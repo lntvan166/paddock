@@ -168,14 +168,27 @@ test("a paddock path with a space is single-quoted in --via; the plain case is u
   expect(shQuote("a'b")).toBe(`'a'\\''b'`);
 });
 
-test("a URL with shell metacharacters is quoted; one with whitespace is refused", async () => {
-  const s = setup();
-  expect(await runRemoteAdd({ ...s.opts, url: "https://mac.example-team.ts.net/a;b" })).toBe(0);
-  expect(s.calls.at(-1)!.join(" ")).toContain(`pipe 'https://mac.example-team.ts.net/a;b'`);
+test("a URL with whitespace or a non-http scheme is refused", async () => {
   const t = setup();
   expect(await runRemoteAdd({ ...t.opts, url: "https://mac.example-team.ts.net/ x" })).toBe(1);
   expect(await runRemoteAdd({ ...t.opts, url: "ftp://mac.example-team.ts.net" })).toBe(1);
   expect(t.calls).toEqual([]);
+});
+
+test("a URL with a path, query or fragment is refused with one line; a trailing slash is fine", async () => {
+  for (const url of [
+    `${URL_}/some/path`, `${URL_}/a;b`, `${URL_}/?x=1`, `${URL_}?`, `${URL_}#top`,
+  ]) {
+    const t = setup();
+    expect(await runRemoteAdd({ ...t.opts, url })).toBe(1);
+    expect(t.warn).toHaveLength(1);
+    expect(t.warn[0]).toContain("no path, query or fragment");
+    expect(t.calls).toEqual([]);
+    expect(await readRemoteConfig(dir)).toBeNull();
+  }
+  const s = setup();
+  expect(await runRemoteAdd({ ...s.opts, url: `${URL_}/` })).toBe(0);
+  expect(s.calls.at(-1)!.join(" ")).toContain(`pipe ${URL_} --json`);
 });
 
 test("a paddockPath whose basename is not paddock is refused, nothing registered", async () => {

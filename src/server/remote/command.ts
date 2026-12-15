@@ -127,6 +127,13 @@ export async function runRemoteAdd(o: RemoteOpts): Promise<number> {
     o.warn(`paddock remote: ${o.url} must be an http(s) URL with no spaces or control characters`);
     return 1;
   }
+  // The pipe connects to the origin's /api/core, so a path here would make
+  // health and the relay talk to different places.
+  const parsed = new URL(url);
+  if (parsed.pathname !== "/" || parsed.search !== "" || parsed.hash !== "" || /[?#]/.test(url)) {
+    o.warn(`paddock remote: ${o.url} must be the paddock's address alone (like https://mac.example-team.ts.net), with no path, query or fragment`);
+    return 1;
+  }
   if (basename(o.paddockPath) !== "paddock") {
     o.warn(
       `paddock remote: this is not the installed paddock (${o.paddockPath}); install paddock on PATH so hc can run \`paddock pipe\``,
