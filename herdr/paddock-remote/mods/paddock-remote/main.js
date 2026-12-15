@@ -1,0 +1,272 @@
+// Another machine's agents, under your own: read from that machine's paddock (`GET <url>/api/agents`)
+// and opened here as a tab running `hc attach <machine>/<t>`, in a local space named after it.
+//
+// Its only configuration is `remote.json` ({url, machine}) in paddock's config dir, written by
+// `paddock remote add <url>`. Without it the block draws nothing, so one layout shared between
+// machines shows no empty or self-pointing list on the machine that has no remote.
+//
+// It never runs a program from render: reading is a `cx.spawn` loop started in init, and the
+// commands (Reconnect, opening an agent) run from click handlers.
+import { View, div, svg } from "gpui-kit";
+import { v_flex, h_flex } from "gpui-base";
+import { exec, run, theme, home, readTextFile, spaces, terminals, checking, window as hostWindow } from "herdr";
+import { groupAgents, attachAddress, notOpenableReason, planOpen, headerState } from "./model.js";
+
+const POLL_FOCUSED = 3000, POLL_UNFOCUSED = 15000;
+/** How often `remote.json`, `hc machine ls` and `/api/health` are read again. */
+const SLOW_EVERY = 30000;
+
+const message = (e) => (e && e.message) || String(e);
+
+/** The last useful lines of a failed command. */
+function failure(r) {
+  const text = `${r.stderr ?? ""}\n${r.stdout ?? ""}`.trim().split("\n").filter((l) => l.trim()).slice(-3).join("\n");
+  return text || `exited with code ${r.code}`;
+}
+
+/** As agent-cards writes it: <1m, 12m, 3h, 2d. */
+function duration(ms) {
+  const m = Math.floor(ms / 60000);
+  if (m < 1) return "<1m";
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
+}
+
+/** A remote paddock agent, cut to what the list uses. `error` is a failed run: it needs you. */
+function toAgent(a) {
+  return {
+    agentId: String(a.agentId ?? ""),
+    name: String(a.name ?? a.agentId ?? ""),
+    task: String(a.task ?? ""),
+    state: a.state === "error" ? "blocked" : String(a.state ?? "idle"),
+    stateSince: Number(a.stateSince) || 0,
+    exact: a.stateSinceExact !== false,
+  };
+}
+
+export default class PaddockRemote extends View {
+  init(_props, cx) {
+    this.config = null;       // {url, machine} from remote.json
+    this.configError = null;  // remote.json exists and cannot be used
+    this.agents = [];
+    this.etag = null;
+    this.error = null;        // why the last /api/agents read failed
+    this.lastOkAt = null;
+    this.health = null;
+    this.needHealth = true;
+    this.machinePresent = true; // until `hc machine ls` says otherwise
+    this.slowAt = 0;
+    this.polling = false;
+    this.busy = false;        // Reconnect running
+    this.actionError = null;  // Reconnect's failure
+    if (checking()) return;
+    cx.spawn(async (cx) => {
+      for (;;) {
+        await this.poll();
+        cx.notify();
+        await cx.sleep(hostWindow()?.active ? POLL_FOCUSED : POLL_UNFOCUSED);
+      }
+    });
+  }
+
+  /** One round of reads. Reconnect calls it too; a round already running is not doubled. */
+  async poll() {
+    if (this.polling) return;
+    this.polling = true;
+    try {
+      const slow = Date.now() - this.slowAt >= SLOW_EVERY;
+      if (slow) {
+        this.slowAt = Date.now();
+        await this.readConfig();
+      }
+      if (!this.config) return;
+      await this.readAgents();
+      if (slow || this.needHealth) await this.readHealth();
+      if (slow) await this.readMachines();
+    } finally {
+      this.polling = false;
+    }
+  }
+
+  async readConfig() {
+    const path = `${home()}/.config/paddock/remote.json`;
+    let text = null;
+    try { text = await readTextFile(path); }
+    catch (e) { this.configError = `cannot read ${path}: ${message(e)}`; return; }
+    let next = null;
+    this.configError = null;
+    if (text !== null) {
+      try {
+        const j = JSON.parse(text);
+        if (typeof j?.url === "string" && j.url && typeof j?.machine === "string" && j.machine) {
+          next = { url: j.url.replace(/\/+$/, ""), machine: j.machine };
+        } else this.configError = `${path} has no url and machine; run: paddock remote add <url>`;
+      } catch (e) { this.configError = `${path} is not valid JSON (${message(e)})`; }
+    }
+    if (next?.url !== this.config?.url || next?.machine !== this.config?.machine) {
+      this.agents = []; this.etag = null; this.error = null; this.lastOkAt = null;
+      this.health = null; this.needHealth = true; this.machinePresent = true;
+    }
+    this.config = next;
+  }
+
+  async readAgents() {
+    const headers = this.etag ? { "If-None-Match": this.etag } : {};
+    let r;
+    try { r = await fetch(`${this.config.url}/api/agents`, { headers }); }
+    catch (e) { this.failed(message(e)); return; }
+    if (r.status === 304) { this.ok(); return; }
+    if (!r.ok) { this.failed(`HTTP ${r.status}`); return; }
+    try {
+      const j = JSON.parse(await r.text());
+      this.agents = Array.isArray(j?.agents) ? j.agents.map(toAgent) : [];
+    } catch (e) { this.failed(`not JSON: ${message(e)}`); return; }
+    // The host's fetch may not hand headers over; without one every poll is a full read.
+    const h = /** @type {any} */ (r).headers;
+    this.etag = typeof h?.get === "function" ? h.get("etag") : null;
+    this.ok();
+  }
+
+  ok() { this.error = null; this.lastOkAt = Date.now(); }
+
+  failed(why) {
+    console.log(`paddock-remote: ${this.config.url}/api/agents failed: ${why}`);
+    this.error = why;
+    this.etag = null;
+    this.needHealth = true;
+  }
+
+  async readHealth() {
+    try {
+      const r = await fetch(`${this.config.url}/api/health`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      this.health = await r.json();
+      this.needHealth = false;
+    } catch (e) {
+      console.log(`paddock-remote: ${this.config.url}/api/health failed: ${message(e)}`);
+      this.health = null;
+    }
+  }
+
+  async readMachines() {
+    try {
+      const r = await exec("hc", ["machine", "ls", "--json"], { timeout: 15000 });
+      if (r.code !== 0) throw new Error(failure(r));
+      const names = (JSON.parse(r.stdout).machines ?? []).map((m) => m.name);
+      this.machinePresent = names.includes(this.config.machine);
+    } catch (e) {
+      // Unknown is not "absent": keep the last answer rather than offer a Reconnect on a guess.
+      console.log(`paddock-remote: hc machine ls failed: ${message(e)}`);
+    }
+  }
+
+  /** `paddock remote add <url> --name <machine>`; ~/.local/bin is tried when PATH lacks it. */
+  reconnect(cx) {
+    if (this.busy || !this.config) return;
+    const { url, machine } = this.config;
+    const args = ["remote", "add", url, "--name", machine];
+    this.busy = true; this.actionError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        let r;
+        try { r = await exec("paddock", args, { timeout: 60000 }); }
+        catch (e) {
+          console.log(`paddock-remote: paddock not on PATH (${message(e)}); trying ~/.local/bin/paddock`);
+          r = await exec(`${home()}/.local/bin/paddock`, args, { timeout: 60000 });
+        }
+        if (r.code !== 0) this.actionError = `Reconnect failed: ${failure(r)}`;
+      } catch (e) {
+        this.actionError = `Reconnect failed: ${message(e)}`;
+      }
+      this.busy = false;
+      this.slowAt = 0;
+      await this.poll();
+      cx.notify();
+    });
+  }
+
+  open(a) {
+    const { machine } = this.config;
+    const address = attachAddress(a.agentId, machine);
+    if (!address) return;
+    const plan = planOpen({
+      address,
+      spaceName: machine,
+      // Local spaces only: a space on another machine with this name is not ours.
+      spaces: spaces().filter((s) => !s.machine).map((s) => ({ id: s.id, name: s.name })),
+      terminals: terminals().map((t) => ({ address: t.address, argv: t.argv })),
+    });
+    if (plan.kind === "focus") run("pane.focus", { terminal: plan.terminal });
+    else if (plan.kind === "tab") run("tab.new", { space: plan.space, name: a.name, argv: plan.argv, focus: true });
+    else run("space.new", { name: plan.name, tab: a.name, argv: plan.argv });
+  }
+
+  status(t, state) {
+    if (state === "working") return svg("mods/paddock-remote/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900);
+    if (state === "idle") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
+    return div().size(7).mx(3).flex_none().rounded(4).bg(t[state] ?? t.dim);
+  }
+
+  row(t, a, now, stale) {
+    const reason = notOpenableReason(a.agentId);
+    const time = a.stateSince ? `${duration(now - a.stateSince)}${a.exact ? "" : "+"}` : "";
+    return h_flex()
+      .id(`ra-${a.agentId}`)
+      .px(8).h(44).flex_none().rounded(8).items_center().gap(10)
+      .when(stale || Boolean(reason), (el) => el.opacity(0.55))
+      .when(!reason, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.open(a)))
+      .when(Boolean(reason), (el) => el.tooltip(a.task || a.name))
+      .child(this.status(t, a.state))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(h_flex().h(18).gap(8).items_center()
+          .child(div().flex_1().min_w(0).truncate().text_color(reason ? t.muted : t.foreground).child(a.name))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(time)))
+        .child(div().min_w(0).truncate().text_size(12).text_color(reason ? t.dim : t.muted).child(reason ? `Can't open: ${reason}` : a.task)));
+  }
+
+  render(cx) {
+    const t = theme();
+    if (!this.config && !this.configError) return div();
+    const now = Date.now();
+    if (!this.config) {
+      return v_flex().bg(t.chrome).border_t(1).border_color(t.border).px(16).py(10)
+        .child(div().text_size(11.5).text_color(t.muted).child(this.configError));
+    }
+    const { machine } = this.config;
+    const head = headerState({
+      config: this.config, health: this.health, error: this.error,
+      machinePresent: this.machinePresent, lastOkAt: this.lastOkAt, now,
+    });
+    const dot = head.kind === "ok" ? t.ansi2 : head.kind === "unreachable" ? t.blocked : (t.unknown ?? t.dim);
+    const stale = head.kind === "unreachable";
+    const groups = groupAgents(this.agents);
+    const count = groups.reduce((n, g) => n + g.agents.length, 0);
+
+    const rows = groups.flatMap((g) => [
+      h_flex().id(`rg-${g.state}`).px(8).pt(8).h(30).flex_none().gap(6).items_center().text_size(11).font_medium()
+        .child(div().truncate().text_color(t[g.state] ?? t.dim).child(g.label))
+        .child(div().text_color(t.dim).child(String(g.agents.length))),
+      ...g.agents.map((a) => this.row(t, a, now, stale)),
+    ]);
+
+    return v_flex()
+      .size_full().min_h(0).bg(t.chrome).border_t(1).border_color(t.border).text_size(13)
+      .child(h_flex().px(16).h(41).pt(14).pb(5).flex_none().gap(8).items_center()
+        .child(div().w(7).h(7).flex_none().rounded_full().bg(dot))
+        .child(div().min_w(0).truncate().text_size(11.5).font_medium().text_color(t.dim).child(machine))
+        .child(div().text_size(11.5).text_color(t.dim).child(String(count)))
+        .child(div().flex_1())
+        .when(head.kind === "not-connected", (el) => el.child(this.busy
+          ? div().text_size(11).text_color(t.muted).child("Reconnecting…")
+          : div().id("rr-reconnect").px(8).h(22).flex().items_center().rounded(6).bg(t.raised)
+            .text_size(11).text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => this.reconnect(cx))
+            .child("Reconnect"))))
+      .when(head.kind !== "ok", (el) => el.child(div().px(16).pb(6).text_size(11.5).text_color(t.muted).child(head.line)))
+      .when(Boolean(this.actionError), (el) => el.child(div().px(16).pb(6).text_size(11.5).text_color(t.blocked).child(this.actionError)))
+      .when(count === 0 && head.kind === "ok" && this.lastOkAt !== null, (el) => el.child(div().px(16).text_size(12).text_color(t.dim).child(`No agents on ${machine}.`)))
+      .child(v_flex().id("ra-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(rows));
+  }
+}
