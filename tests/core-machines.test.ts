@@ -228,10 +228,46 @@ test("relayMachines picks via machines running paddock pipe, temporary or not", 
   expect([...set]).toEqual(["mac", "old"]);
 });
 
-test("inScope hides a relay machine even under all", () => {
-  const hidden = new Set(["mac"]);
-  expect(inScope("all", "mac/t7", null, hidden)).toBe(false);
-  expect(inScope("all", "vps/t7", null, hidden)).toBe(true);
-  expect(inScope("all", "t7", null, hidden)).toBe(true);
-  expect(inScope("all", "t7", "mac", hidden)).toBe(false);
+// Since the relay section: a relay machine is scoped like any added machine.
+// Its agents are listed (marked `mirrorOf` by the supervisor), its spaces
+// read, its terminals reached; only `local` keeps them out.
+test("inScope treats a relay machine like any other machine", () => {
+  expect(inScope("all", "mac/t7")).toBe(true);
+  expect(inScope("all", "t7", "mac")).toBe(true);
+  expect(inScope("local", "mac/t7")).toBe(false);
+  expect(inScope("local", "t7", "mac")).toBe(false);
+});
+
+const RELAY_MAC = { name: "mac", host: "m", id: "i", state: "connected", target: "/usr/local/bin/paddock pipe https://mac.example-team.ts.net", via: true, version: "1" };
+
+test("the Spaces screen reads a relay machine's spaces under all, and not under local", async () => {
+  const relayed = [term("t1"), term("mac/t7", { labels: { "herdr.space": "spMac", "herdr.tab": "tbMac" } })];
+  const client = {
+    async request<T>(method: string): Promise<T> {
+      if (method === "terminal.list") return { hidden_finished: 0, machines: [RELAY_MAC], terminals: relayed } as T;
+      throw new Error("no layout");
+    },
+  };
+  expect((await readCoreSpaces(client, "/base/operator", "all"))?.map((s) => s.spaceId).sort()).toEqual(["hc.spA", "hc.spMac"]);
+  expect((await readCoreSpaces(client, "/base/operator", "local"))?.map((s) => s.spaceId)).toEqual(["hc.spA"]);
+});
+
+test("closing a space reaches a relay machine's terminals in it under all", async () => {
+  const calls: string[] = [];
+  const client = {
+    async request<T>(method: string, params: any = {}): Promise<T> {
+      calls.push(`${method}:${params.terminal ?? ""}`);
+      if (method === "terminal.list") {
+        return { hidden_finished: 0, machines: [RELAY_MAC], terminals: [term("mac/t7", { labels: { "herdr.space": "spMac", "herdr.tab": "tbMac" } })] } as T;
+      }
+      return {} as T;
+    },
+  };
+  const app: AppSocket = { async available() { return false; }, async renameSpace() {}, async renameTab() {} };
+  const a = createCoreActions(() => client, app, { sleep: async () => {}, scope: () => "all" });
+  await a.closeSpace("hc.spMac");
+  expect(calls).toEqual(["terminal.list:", "terminal.kill:mac/t7"]);
+  // A relay terminal is reached by its address like any added machine's.
+  await a.sendNavKey("hc.mac/t7", "enter");
+  expect(calls.at(-1)).toBe("terminal.keys:mac/t7");
 });

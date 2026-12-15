@@ -117,9 +117,11 @@ export function mirrorOf(argv: readonly string[] | undefined): { machine: string
 
 /**
  * Machines reached through `paddock pipe`: a machine whose `--via` command is
- * paddock itself (temporary or, since 0.18.3, a full Herdr machine), i.e. another paddock's relay. That machine's own
- * paddock already lists its terminals, so this one must not list them again
- * whatever `agents.machines` says.
+ * paddock itself (temporary or, since 0.18.3, a full Herdr machine), i.e.
+ * another paddock's relay. That machine's own paddock already lists and
+ * announces its terminals; this one lists them too (the operator's phone may
+ * use only this one), each marked as that machine's (`relayMirror`), so the
+ * dashboard files them under it and the notifier leaves them alone.
  */
 export function relayMachines(machines: readonly CoreMachineView[]): ReadonlySet<string> {
   return new Set(
@@ -130,16 +132,19 @@ export function relayMachines(machines: readonly CoreMachineView[]): ReadonlySet
 }
 
 /**
- * Whether `scope` shows a terminal at `address` (on `machine`, if said). A
- * machine in `hidden` (see `relayMachines`) is never shown, even under `all`.
+ * The `Agent.mirrorOf` of a terminal at `address`: `{ machine, terminal }`
+ * when it lives on a relay machine (`relayMachines`), else null. The same
+ * field a local `paddock attach` tab carries, so both kinds share the
+ * dashboard's machine sections and the notifier's skip.
  */
-export function inScope(
-  scope: MachineScope, address: string, machine?: string | null, hidden?: ReadonlySet<string>,
-): boolean {
-  if (hidden && hidden.size > 0) {
-    const name = machine || machineOf(address);
-    if (name && hidden.has(name)) return false;
-  }
+export function relayMirror(address: string, relays: ReadonlySet<string>): { machine: string; terminal: string } | null {
+  const machine = machineOf(address);
+  if (machine === null || !relays.has(machine)) return null;
+  return { machine, terminal: address.slice(machine.length + 1) };
+}
+
+/** Whether `scope` shows a terminal at `address` (on `machine`, if said). */
+export function inScope(scope: MachineScope, address: string, machine?: string | null): boolean {
   return scope === "all" || !isRemoteTerminal(address, machine);
 }
 

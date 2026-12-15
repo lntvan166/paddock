@@ -111,3 +111,20 @@ test("mirrorOf also reads the paddock attach tab the mod opens now", () => {
   expect(mirrorOf(["ssh", "box", "paddock", "attach", "mac/t7"])).toBeNull();
   expect(mirrorOf([...WRAP, "paddock", "pipe", "mac/t7"])).toBeNull();
 });
+
+test("a relay machine's agent, listed by address, is filed under that machine like a mirror tab", async () => {
+  // The supervisor marks every agent of a machine reached through
+  // `paddock pipe` with `mirrorOf`, so it needs nothing of its own here.
+  globalThis.fetch = stubFetch({}).fn as typeof fetch;
+  useStore.setState({
+    connect: () => {}, connected: true, lastMessageAt: Date.now(),
+    agents: [
+      agent({ agentId: "hc.t1", name: "docs-cleanup", state: "working", origin: "core" }),
+      agent({ agentId: "hc.mac/t17", name: "api-refactor", state: "blocked", origin: "core", machine: "mac", mirrorOf: { machine: "mac", terminal: "t17" } }),
+    ],
+  });
+  const host = await render(<Dashboard />);
+  await settle();
+  expect(textsOf(host, ".sec-head")).toEqual(["Working1", "mac1"]);
+  expect(textsOf(host, ".finding")[0]).toContain("Nothing needs you");
+});
