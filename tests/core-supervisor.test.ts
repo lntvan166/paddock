@@ -18,7 +18,9 @@ class FakeClient implements CoreClientLike {
   closed = false;
   hello = async () => ({ core: { id: "c", name: "c" }, features: [], framed: false, generation: 1, methods: [] }) as never;
   statusFails = false;
+  machines: unknown[] = [];
   request = async (method: string) => {
+    if (method === "terminal.list") return { hidden_finished: 0, machines: this.machines, terminals: [] } as never;
     if (method !== "server.status") throw new Error(`unexpected ${method}`);
     if (this.statusFails) throw new Error("status refused");
     return { core: { id: "c", name: "c" }, version: "9.9.9", pid: 1 } as never;
@@ -190,5 +192,18 @@ test("its records stay a faithful terminal list, and it remembers each document'
   expect(byAddr.get("t2")).toMatchObject({ state: "finished", exit_code: 0 });
   expect(sup.docVersion("herdr-app")).toBe(12);
   expect(sup.docVersion("other")).toBeNull();
+  sup.stop();
+});
+
+test("a machine reached through paddock pipe is never listed, even under scope all", async () => {
+  const c = new FakeClient();
+  c.machines = [{ name: "mac", host: "m", id: "i", state: "connected", target: "/usr/local/bin/paddock pipe https://mac.example-team.ts.net", temporary: true, via: true }];
+  const { store, sup } = setup([c]);
+  sup.start(); await tick();
+  c.onSnapshot({ channel: null, seq: 1, terminals: [term("t1"), term("mac/t7"), term("vps/t8")] });
+  expect(ids(store)).toEqual(["hc.t1", "hc.vps/t8"]);
+  c.onEvent({ seq: 2, terminal: "mac/t9", type: "created", machine: "mac", data: term("mac/t9") } as never);
+  expect(store.has("hc.mac/t9")).toBe(false);
+  expect([...sup.hiddenMachines()]).toEqual(["mac"]);
   sup.stop();
 });

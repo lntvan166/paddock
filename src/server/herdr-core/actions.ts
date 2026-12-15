@@ -32,7 +32,7 @@ import {
 import { OPEN_HERDR_TO_RENAME, type AppSocket } from "./app-socket";
 import type { CoreClient } from "./socket";
 import { LiveScreens } from "./live-screen";
-import { inScope, toHarness } from "./adapter";
+import { inScope, relayMachines, toHarness } from "./adapter";
 import { claudeBoxText, claudeInputVisible, claudeLoginCodeField, claudeLoginCodeText, countImageChips, readClaudeDraft, sameDraft } from "@shared/draft";
 import { inlinePaths, replyParts } from "@shared/image-tokens";
 
@@ -249,6 +249,8 @@ export interface CoreActionsOptions {
   /** Which machines' terminals may be reached (see `MachineScope`). Read per
    *  call, so a change applies at once. Defaults to `all`. */
   scope?: () => MachineScope;
+  /** Machines reached through `paddock pipe`, never listed; the supervisor's last known set. */
+  hidden?: () => ReadonlySet<string>;
 }
 
 /** The refusal for a terminal on another machine while `local` is in force. */
@@ -268,6 +270,7 @@ export function createCoreActions(
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = opts.now ?? Date.now;
   const scope = opts.scope ?? ((): MachineScope => "all");
+  const hidden = opts.hidden ?? ((): ReadonlySet<string> => new Set());
 
   /**
    * Every terminal id in this file goes through here, so a terminal on
@@ -277,7 +280,7 @@ export function createCoreActions(
    */
   function rawCoreId(id: string): string {
     const raw = baseRawCoreId(id);
-    if (!inScope(scope(), raw)) throw new Unsupported(NOT_ON_THIS_MACHINE);
+    if (!inScope(scope(), raw, null, hidden())) throw new Unsupported(NOT_ON_THIS_MACHINE);
     return raw;
   }
 
@@ -387,7 +390,8 @@ export function createCoreActions(
    *  ignored the filter could never cost the operator someone else's terminal. */
   async function labelled(key: string, value: string): Promise<CoreTerminal[]> {
     const res = await call<CoreListResult>("terminal.list", { labels: { [key]: value } });
-    return res.terminals.filter((t) => t.state === "live" && t.labels[key] === value && inScope(scope(), t.address));
+    const relays = relayMachines(res.machines ?? []);
+    return res.terminals.filter((t) => t.state === "live" && t.labels[key] === value && inScope(scope(), t.address, null, relays));
   }
 
   async function killAll(key: string, id: string, what: string): Promise<void> {

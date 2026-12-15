@@ -3,7 +3,7 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Unsupported } from "@server/action-errors";
-import { inScope, isRemoteTerminal } from "@server/herdr-core/adapter";
+import { inScope, isRemoteTerminal, relayMachines } from "@server/herdr-core/adapter";
 import { createCoreActions, NOT_ON_THIS_MACHINE } from "@server/herdr-core/actions";
 import type { AppSocket } from "@server/herdr-core/app-socket";
 import { CoreSupervisor, type CoreClientLike } from "@server/herdr-core/supervisor";
@@ -213,4 +213,23 @@ test("a hand-edited agents.machines that is not a scope is reset, and said", asy
     console.info = orig;
   }
   expect(lines.some((l) => l.includes("agents.machines"))).toBe(true);
+});
+
+test("relayMachines picks only temporary via machines running paddock pipe", () => {
+  const m = (name: string, target: string, temporary: boolean, via: boolean) => ({ name, target, temporary, via, host: "h", id: name, state: "connected", version: "1" });
+  const set = relayMachines([
+    m("mac", "/usr/local/bin/paddock pipe https://mac.example-team.ts.net", true, true),
+    m("vps", "ssh://vps.example-team.ts.net", false, false),
+    m("box", "ssh-wrapper connect box", true, true),
+    m("old", "/usr/local/bin/paddock pipe https://old.example-team.ts.net", false, true),
+  ]);
+  expect([...set]).toEqual(["mac"]);
+});
+
+test("inScope hides a relay machine even under all", () => {
+  const hidden = new Set(["mac"]);
+  expect(inScope("all", "mac/t7", null, hidden)).toBe(false);
+  expect(inScope("all", "vps/t7", null, hidden)).toBe(true);
+  expect(inScope("all", "t7", null, hidden)).toBe(true);
+  expect(inScope("all", "t7", "mac", hidden)).toBe(false);
 });

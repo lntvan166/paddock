@@ -1,5 +1,5 @@
 import { carryAcknowledged, type Agent, type AgentState, type MachineScope } from "@shared/types";
-import type { CoreEvent, CoreStatus, CoreTerminal } from "@shared/herdr-core-api";
+import type { CoreEvent, CoreMachineView, CoreStatus, CoreTerminal } from "@shared/herdr-core-api";
 import type { HerdrAgentSession } from "@shared/herdr-api";
 import { coreId } from "@shared/origin";
 
@@ -85,8 +85,31 @@ export function machineOf(address: string): string | null {
   return i === -1 ? null : address.slice(0, i);
 }
 
-/** Whether `scope` shows a terminal at `address` (on `machine`, if said). */
-export function inScope(scope: MachineScope, address: string, machine?: string | null): boolean {
+/**
+ * Machines reached through `paddock pipe`: a temporary machine whose `--via`
+ * command is paddock itself, i.e. another paddock's relay. That machine's own
+ * paddock already lists its terminals, so this one must not list them again
+ * whatever `agents.machines` says.
+ */
+export function relayMachines(machines: readonly CoreMachineView[]): ReadonlySet<string> {
+  return new Set(
+    machines
+      .filter((m) => m.temporary === true && m.via === true && /\bpaddock\b.*\bpipe\b/.test(m.target))
+      .map((m) => m.name),
+  );
+}
+
+/**
+ * Whether `scope` shows a terminal at `address` (on `machine`, if said). A
+ * machine in `hidden` (see `relayMachines`) is never shown, even under `all`.
+ */
+export function inScope(
+  scope: MachineScope, address: string, machine?: string | null, hidden?: ReadonlySet<string>,
+): boolean {
+  if (hidden && hidden.size > 0) {
+    const name = machine || machineOf(address);
+    if (name && hidden.has(name)) return false;
+  }
   return scope === "all" || !isRemoteTerminal(address, machine);
 }
 

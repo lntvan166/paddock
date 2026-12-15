@@ -908,6 +908,7 @@ if (DEMO) {
     requireHerdr(createActions(socketPath), () => herdrStream.up),
     createCoreActions(requireCore(() => coreSupervisor?.connection() ?? null), appSocket!, {
       scope: () => settings.machines(),
+      hidden: () => coreSupervisor?.hiddenMachines() ?? new Set<string>(),
       screens: coreScreens,
     }),
   );
@@ -933,7 +934,7 @@ if (DEMO) {
     const core = coreSupervisor?.connection() ?? null;
     if (!core) throw new BackendUnavailable("herdr-core is not running");
     const raw = rawCoreId(id);
-    if (!inScope(settings.machines(), raw)) return undefined;
+    if (!inScope(settings.machines(), raw, null, coreSupervisor?.hiddenMachines())) return undefined;
     try {
       return corePaneOf(await core.request<CoreTerminal>("terminal.get", { terminal: raw }), process.env.HOME) ?? undefined;
     } catch (err) {
@@ -943,6 +944,7 @@ if (DEMO) {
   };
   const coreSource = {
     terminals: () => coreSupervisor?.terminals() ?? null,
+    hidden: () => coreSupervisor?.hiddenMachines() ?? new Set<string>(),
     docVersion: (name: string) => coreSupervisor?.docVersion(name) ?? null,
   };
   readTreeFor = async (id: string) => {
