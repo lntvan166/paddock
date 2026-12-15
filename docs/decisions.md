@@ -1231,6 +1231,16 @@ session does not silently re-litigate them.
     twice, once through each paddock. See
     `docs/design/2026-12-15-remote-agents-design.md`.
 
+    **Since 0.18.3 the remote is a full Herdr machine, not a `--temp` one.**
+    The operator wanted to open a terminal ON the remote and type commands,
+    and a temporary machine cannot do that: Herdr shows it no spaces, so the
+    "+" in the mod's local space started a shell on this machine instead. As a
+    full machine (same `--via` pipe, still no SSH) the remote's own spaces show
+    in the sidebar under its machine heading, "+" there starts a terminal on
+    the remote, and its agents show natively. The `paddock-remote` mod and its
+    local attach tabs are no longer needed for that and stay as an option.
+    `relayMachines` now hides any `paddock … pipe` machine, temporary or not.
+
     **paddock's own attach protocol was rejected for now.** A socket that
     attaches exactly one terminal would grant less (typing into one agent, not
     the whole hc API), but it would re-implement what `hc attach` already gets

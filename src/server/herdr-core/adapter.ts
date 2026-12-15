@@ -116,15 +116,15 @@ export function mirrorOf(argv: readonly string[] | undefined): { machine: string
 }
 
 /**
- * Machines reached through `paddock pipe`: a temporary machine whose `--via`
- * command is paddock itself, i.e. another paddock's relay. That machine's own
+ * Machines reached through `paddock pipe`: a machine whose `--via` command is
+ * paddock itself (temporary or, since 0.18.3, a full Herdr machine), i.e. another paddock's relay. That machine's own
  * paddock already lists its terminals, so this one must not list them again
  * whatever `agents.machines` says.
  */
 export function relayMachines(machines: readonly CoreMachineView[]): ReadonlySet<string> {
   return new Set(
     machines
-      .filter((m) => m.temporary === true && m.via === true && /\bpaddock\b.*\bpipe\b/.test(m.target))
+      .filter((m) => m.via === true && /\bpaddock\b.*\bpipe\b/.test(m.target))
       .map((m) => m.name),
   );
 }

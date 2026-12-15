@@ -217,7 +217,7 @@ test("a hand-edited agents.machines that is not a scope is reset, and said", asy
   expect(lines.some((l) => l.includes("agents.machines"))).toBe(true);
 });
 
-test("relayMachines picks only temporary via machines running paddock pipe", () => {
+test("relayMachines picks via machines running paddock pipe, temporary or not", () => {
   const m = (name: string, target: string, temporary: boolean, via: boolean) => ({ name, target, temporary, via, host: "h", id: name, state: "connected", version: "1" });
   const set = relayMachines([
     m("mac", "/usr/local/bin/paddock pipe https://mac.example-team.ts.net", true, true),
@@ -225,7 +225,7 @@ test("relayMachines picks only temporary via machines running paddock pipe", () 
     m("box", "ssh-wrapper connect box", true, true),
     m("old", "/usr/local/bin/paddock pipe https://old.example-team.ts.net", false, true),
   ]);
-  expect([...set]).toEqual(["mac"]);
+  expect([...set]).toEqual(["mac", "old"]);
 });
 
 test("inScope hides a relay machine even under all", () => {

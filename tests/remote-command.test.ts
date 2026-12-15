@@ -71,7 +71,7 @@ test("success adds a temp machine via paddock pipe and writes remote.json", asyn
   const s = setup();
   expect(await runRemoteAdd(s.opts)).toBe(0);
   expect(s.calls.at(-1)).toEqual([
-    "hc", "machine", "add", "--temp", "--name", "mac",
+    "hc", "machine", "add", "--name", "mac",
     "--via", `/usr/bin/paddock pipe ${URL_}`, "--json",
   ]);
   expect(JSON.parse(await readFile(remoteConfigFile(dir), "utf8"))).toEqual({ url: URL_, machine: "mac" });

@@ -299,7 +299,7 @@ if (command === "attach") {
 
 /**
  * `paddock remote add <url> [--name <n>]` / `paddock remote rm` — register a
- * remote paddock as a temporary hc machine, for the Herdr app mod. No herdr
+ * remote paddock as an hc machine (a full Herdr machine) for the Herdr app. No herdr
  * socket, no port.
  */
 if (command === "remote") {

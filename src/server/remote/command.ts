@@ -7,7 +7,7 @@ import type { CoreMachineView } from "@shared/herdr-core-api";
 
 /**
  * `paddock remote add|rm` — run on the desktop. `add` registers a remote
- * paddock as a temporary hc machine reached through `paddock pipe`, and writes
+ * paddock as an hc machine (a full Herdr machine) reached through `paddock pipe`, and writes
  * `remote.json` for the Herdr mod to read. Nothing here opens a herdr socket.
  */
 export interface RemoteConfig {
@@ -198,7 +198,7 @@ export async function runRemoteAdd(o: RemoteOpts): Promise<number> {
   }
 
   const add = await o.run([
-    "hc", "machine", "add", "--temp", "--name", machine,
+    "hc", "machine", "add", "--name", machine,
     "--via", `${shQuote(o.paddockPath)} pipe ${shQuote(url)}`, "--json",
   ]);
   if (add.code !== 0) {
