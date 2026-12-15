@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { coreSocketUrl, runPipe } from "@server/remote/pipe";
+import { coreSocketUrl, MAX_FRAME, runPipe } from "@server/remote/pipe";
 
 const servers: Array<{ stop(force?: boolean): void }> = [];
 afterEach(() => {
@@ -65,6 +65,37 @@ test("1 MiB through an echo socket comes back byte-identical, with no Origin hea
   expect(c.bytes().length).toBe(data.length);
   expect(Buffer.compare(c.bytes(), Buffer.from(data))).toBe(0);
   expect(origin, "the relay refuses a foreign Origin, so the pipe sends none").toBeNull();
+});
+
+test("one 3 MiB stdin chunk arrives intact, in frames no larger than MAX_FRAME", async () => {
+  let largest = 0;
+  const server = Bun.serve<undefined>({
+    port: 0,
+    fetch(req, srv) { return srv.upgrade(req) ? undefined : new Response("no", { status: 400 }); },
+    websocket: {
+      // The tailnet listener's cap: a bigger frame closes the socket (1009).
+      maxPayloadLength: 1024 * 1024,
+      message(ws, m) {
+        largest = Math.max(largest, typeof m === "string" ? m.length : m.byteLength);
+        ws.send(m);
+      },
+    },
+  });
+  servers.push(server);
+
+  const data = new Uint8Array(3 * 1024 * 1024);
+  // getRandomValues fills at most 64 KiB per call.
+  for (let i = 0; i < data.length; i += 65536) crypto.getRandomValues(data.subarray(i, i + 65536));
+  const c = collect();
+  const code = await runPipe({
+    url: `http://127.0.0.1:${server.port}`, stdin: streamOf(data),
+    stdout: c.stdout, stderr: c.stderr,
+  });
+  expect(c.err).toEqual([]);
+  expect(code).toBe(0);
+  expect(c.bytes().length).toBe(data.length);
+  expect(Buffer.compare(c.bytes(), Buffer.from(data))).toBe(0);
+  expect(largest).toBeLessThanOrEqual(MAX_FRAME);
 });
 
 test("a server that closes the socket ends the pipe with exit 0", async () => {

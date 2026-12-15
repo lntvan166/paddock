@@ -12,6 +12,12 @@
 const HIGH_WATER = 4 * 1024 * 1024;
 const POLL_MS = 5;
 /**
+ * Largest frame sent. stdin can hand over one chunk of any size, and the
+ * tailnet listener closes the socket on a frame over 1 MiB, so a chunk is cut
+ * into frames of at most this. The relay writes bytes, so the cut is invisible.
+ */
+export const MAX_FRAME = 64 * 1024;
+/**
  * A WebSocket has no half-close, and Bun's client discards what arrives after
  * its own `close()`. So when stdin ends the pipe does not close at once: it
  * waits for the server to close (the relay does when herdr-core exits), or for
@@ -114,9 +120,11 @@ export async function runPipe(o: PipeOptions): Promise<number> {
       for (;;) {
         const { value, done: eof } = await reader.read();
         if (eof || done) break;
-        while (!done && ws.bufferedAmount > HIGH_WATER) await sleep(POLL_MS);
-        if (done) return;
-        ws.send(value);
+        for (let at = 0; at < value.length; at += MAX_FRAME) {
+          while (!done && ws.bufferedAmount > HIGH_WATER) await sleep(POLL_MS);
+          if (done) return;
+          ws.send(value.subarray(at, at + MAX_FRAME));
+        }
       }
       while (!done && ws.bufferedAmount > 0) await sleep(POLL_MS);
       stdinEnded = true;
