@@ -23,7 +23,7 @@ dist-app/
 build/
 *.tsbuildinfo
 /paddock
-paddock-*
+/paddock-*
 
 # Release staging: the compiled binaries, their SHA256SUMS, and the rendered
 # Homebrew formula (`make formula`). Built by the release workflow in CI and
