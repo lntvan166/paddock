@@ -1,0 +1,133 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  defaultMachineName, readRemoteConfig, remoteConfigFile, resolvePaddockPath,
+  runRemoteAdd, runRemoteRm,
+} from "@server/remote/command";
+
+const URL_ = "https://mac.example-team.ts.net";
+let dir: string;
+beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), "paddock-remote-")); });
+afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+
+function setup(o: {
+  health?: unknown; fetchFails?: boolean; machines?: string[]; hcVersion?: string; addCode?: number;
+} = {}) {
+  const calls: string[][] = [];
+  const log: string[] = [];
+  const warn: string[] = [];
+  const run = async (argv: string[]) => {
+    calls.push(argv);
+    const key = argv.slice(0, 3).join(" ");
+    if (key === "hc --version") return { code: 0, out: `hc ${o.hcVersion ?? "0.1.23"}\n`, err: "" };
+    if (key === "hc machine ls") {
+      return { code: 0, out: JSON.stringify({ machines: (o.machines ?? []).map((name) => ({ name })) }), err: "" };
+    }
+    if (key === "hc machine add") return { code: o.addCode ?? 0, out: "{}", err: o.addCode ? "boom" : "" };
+    return { code: 0, out: "", err: "" };
+  };
+  const fetchFn = (async () => {
+    if (o.fetchFails) throw new Error("ECONNREFUSED");
+    return new Response(JSON.stringify(o.health ?? {
+      remoteTerminals: true, core: { connected: true, version: "0.1.23" },
+    }));
+  }) as unknown as typeof fetch;
+  const opts = {
+    url: URL_, run, fetch: fetchFn, configDir: dir, paddockPath: "/usr/bin/paddock",
+    log: (l: string) => log.push(l), warn: (l: string) => warn.push(l),
+  };
+  return { calls, log, warn, opts };
+}
+
+test("unreachable health: exit 1, nothing written, hc not run", async () => {
+  const s = setup({ fetchFails: true });
+  expect(await runRemoteAdd(s.opts)).toBe(1);
+  expect(s.warn.join("\n")).toContain(`cannot reach ${URL_}`);
+  expect(s.calls).toEqual([]);
+  expect(await readRemoteConfig(dir)).toBeNull();
+});
+
+test("remoteTerminals false names the flag to run on the remote", async () => {
+  const s = setup({ health: { remoteTerminals: false, core: { version: "0.1.23" } } });
+  expect(await runRemoteAdd(s.opts)).toBe(1);
+  expect(s.warn.join("\n")).toContain("paddock tailscale --allow-remote-terminals");
+  expect(s.calls).toEqual([]);
+  expect(await readRemoteConfig(dir)).toBeNull();
+});
+
+test("success adds a temp machine via paddock pipe and writes remote.json", async () => {
+  const s = setup();
+  expect(await runRemoteAdd(s.opts)).toBe(0);
+  expect(s.calls.at(-1)).toEqual([
+    "hc", "machine", "add", "--temp", "--name", "mac",
+    "--via", `/usr/bin/paddock pipe ${URL_}`, "--json",
+  ]);
+  expect(JSON.parse(await readFile(remoteConfigFile(dir), "utf8"))).toEqual({ url: URL_, machine: "mac" });
+  expect(s.warn).toEqual([]);
+});
+
+test("--name overrides the default machine name", async () => {
+  const s = setup();
+  expect(await runRemoteAdd({ ...s.opts, name: "build-box" })).toBe(0);
+  expect(s.calls.at(-1)).toContain("build-box");
+  expect((await readRemoteConfig(dir))?.machine).toBe("build-box");
+});
+
+test("an existing machine is removed first, then added", async () => {
+  const s = setup({ machines: ["mac"] });
+  expect(await runRemoteAdd(s.opts)).toBe(0);
+  const verbs = s.calls.map((c) => c.slice(0, 3).join(" "));
+  expect(s.calls).toContainEqual(["hc", "machine", "rm", "mac"]);
+  expect(verbs.indexOf("hc machine rm")).toBeLessThan(verbs.indexOf("hc machine add"));
+});
+
+test("a failed hc machine add exits 1 and writes nothing", async () => {
+  const s = setup({ addCode: 1 });
+  expect(await runRemoteAdd(s.opts)).toBe(1);
+  expect(s.warn.join("\n")).toContain("hc machine add failed");
+  expect(await readRemoteConfig(dir)).toBeNull();
+});
+
+test("differing hc versions warn once, naming both and the older side, and still add", async () => {
+  const s = setup({ hcVersion: "0.1.20" });
+  expect(await runRemoteAdd(s.opts)).toBe(0);
+  expect(s.warn).toHaveLength(1);
+  expect(s.warn[0]).toContain("0.1.20");
+  expect(s.warn[0]).toContain("0.1.23");
+  expect(s.warn[0]).toContain("hc update");
+  expect(s.warn[0]).toContain("here");
+  expect(await readRemoteConfig(dir)).not.toBeNull();
+
+  const t = setup({ hcVersion: "0.1.30" });
+  expect(await runRemoteAdd(t.opts)).toBe(0);
+  expect(t.warn[0]).toContain("on the remote");
+});
+
+test("rm removes the machine and remote.json", async () => {
+  const s = setup({ machines: ["mac"] });
+  await runRemoteAdd(s.opts);
+  s.calls.length = 0;
+  expect(await runRemoteRm(s.opts)).toBe(0);
+  expect(s.calls).toContainEqual(["hc", "machine", "rm", "mac"]);
+  await expect(stat(remoteConfigFile(dir))).rejects.toThrow();
+});
+
+test("rm with no remote.json says nothing to remove", async () => {
+  const s = setup();
+  expect(await runRemoteRm(s.opts)).toBe(0);
+  expect(s.log).toEqual(["nothing to remove"]);
+  expect(s.calls).toEqual([]);
+});
+
+test("defaultMachineName takes the first label, lowercased and sanitised", () => {
+  expect(defaultMachineName(URL_)).toBe("mac");
+  expect(defaultMachineName("https://My_Box.example.com:8443")).toBe("my-box");
+});
+
+test("resolvePaddockPath uses which only when its basename is paddock", () => {
+  expect(resolvePaddockPath("/usr/local/bin/paddock", "/x/bun")).toBe("/usr/local/bin/paddock");
+  expect(resolvePaddockPath(null, "/x/paddock-bin")).toBe("/x/paddock-bin");
+  expect(resolvePaddockPath("/opt/other", "/x/bun")).toBe("/x/bun");
+});

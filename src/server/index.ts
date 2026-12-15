@@ -39,6 +39,8 @@ import { publicHostsFrom } from "@server/origin";
 import { readTailscaleConfig, tailnetPortFrom } from "@server/tailscale/config";
 import { startTailnetListener, tailnetHosts } from "@server/tailscale/listener";
 import { runTailscale, runTailscaleOff } from "@server/tailscale/command";
+import { spawnRun } from "@server/lifecycle/service/run";
+import { resolvePaddockPath, runRemoteAdd, runRemoteRm } from "@server/remote/command";
 import { runPipe } from "@server/remote/pipe";
 import { buildIdFrom } from "@server/build-id";
 import { EMBEDDED } from "@server/embedded";
@@ -273,6 +275,32 @@ if (command === "pipe") {
     }),
     stderr: warn,
   }));
+}
+
+/**
+ * `paddock remote add <url> [--name <n>]` / `paddock remote rm` — register a
+ * remote paddock as a temporary hc machine, for the Herdr app mod. No herdr
+ * socket, no port.
+ */
+if (command === "remote") {
+  const sub = args[0];
+  const dir = defaultConfigDir();
+  if (sub === "add" && args.length === 2) {
+    if (flags.has("--name") && !values.get("--name")) {
+      warn("paddock remote: --name needs a machine name");
+      process.exit(1);
+    }
+    process.exit(await runRemoteAdd({
+      url: args[1]!, name: values.get("--name"), run: spawnRun, fetch, configDir: dir,
+      paddockPath: resolvePaddockPath(Bun.which("paddock"), process.execPath),
+      log: say, warn,
+    }));
+  }
+  if (sub === "rm" && args.length === 1) {
+    process.exit(await runRemoteRm({ run: spawnRun, configDir: dir, log: say, warn }));
+  }
+  warn("paddock remote: expected `paddock remote add <url> [--name <n>]` or `paddock remote rm`");
+  process.exit(2);
 }
 
 /**
