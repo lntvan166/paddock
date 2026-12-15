@@ -170,3 +170,10 @@ test("configNotice shows a remote.json error only while an earlier config is sti
   expect(configNotice(cfg, "cannot read remote.json: EACCES"))
     .toBe("cannot read remote.json: EACCES; still using https://mac.example-team.ts.net");
 });
+
+test("headerState says sleeping before anything else but a missing config", () => {
+  const base = { config: { url: "https://mac.example-team.ts.net", machine: "mac" }, health: null, error: "boom", machinePresent: false, lastOkAt: null, now: 0 };
+  expect(headerState({ ...base, sleeping: true })).toEqual({ kind: "sleeping", line: "Asleep: not connected to mac. Wake it to reconnect." });
+  expect(headerState({ ...base, sleeping: false }).kind).toBe("unreachable");
+  expect(headerState({ ...base, config: null, sleeping: true }).kind).toBe("unconfigured");
+});

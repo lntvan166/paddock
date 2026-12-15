@@ -192,6 +192,8 @@ function ago(ms) {
  */
 export function headerState(o) {
   if (!o.config) return { kind: "unconfigured", line: "No remote set. Run: paddock remote add" };
+  // Asleep on purpose: nothing is read and the machine is removed, so no other state applies.
+  if (o.sleeping) return { kind: "sleeping", line: `Asleep: not connected to ${o.config.machine}. Wake it to reconnect.` };
   if (o.error) {
     const seen = o.lastOkAt === null ? "never reached" : `last seen ${ago(o.now - o.lastOkAt)}`;
     return { kind: "unreachable", line: `Remote unreachable (${o.error}), ${seen}` };

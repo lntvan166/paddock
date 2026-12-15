@@ -64,6 +64,8 @@ function toAgent(a) {
 }
 
 const COLLAPSED_KEY = "paddock-remote.collapsed";
+/** Asleep: no request to the remote, and its hc machine removed (remote.json is kept). */
+const SLEEPING_KEY = "paddock-remote.sleeping";
 /** The header's height: what a collapsed block keeps. */
 const HEADER_PX = 41;
 
@@ -94,6 +96,7 @@ export default class PaddockRemote extends View {
     this.machinesError = null; // the last `hc machine ls` failure, logged once
     this.delay = 0;
     this.collapsed = shared(COLLAPSED_KEY) === true;
+    this.sleeping = shared(SLEEPING_KEY) === true;
     if (checking()) return;
     cx.spawn(async (cx) => {
       for (;;) {
@@ -108,7 +111,8 @@ export default class PaddockRemote extends View {
         cx.notify();
         const base = hostWindow()?.active ? POLL_FOCUSED : POLL_UNFOCUSED;
         // Unreachable: back off instead of two failing requests every few seconds.
-        this.delay = this.error || this.loopError ? Math.min(Math.max(this.delay, base) * 2, BACKOFF_MAX) : base;
+        this.delay = this.sleeping ? POLL_UNFOCUSED
+          : this.error || this.loopError ? Math.min(Math.max(this.delay, base) * 2, BACKOFF_MAX) : base;
         await cx.sleep(this.delay);
       }
     });
@@ -124,7 +128,7 @@ export default class PaddockRemote extends View {
         this.slowAt = Date.now();
         await this.readConfig();
       }
-      if (!this.config) return;
+      if (!this.config || this.sleeping) return;
       await this.readAgents();
       if (slow || this.needHealth) await this.readHealth();
       if (slow) await this.readMachines();
@@ -273,6 +277,38 @@ export default class PaddockRemote extends View {
   }
 
   /**
+   * Sleep: stop reading the remote and remove its hc machine (`hc machine rm`), which ends the
+   * `paddock pipe` connection; open attach tabs fall back to their shell. Wake: register it again
+   * (`paddock remote add`, as Reconnect does) and read at once. Kept across restarts.
+   */
+  setSleeping(sleeping, cx) {
+    if (this.busy || !this.config) return;
+    this.sleeping = sleeping;
+    setShared(SLEEPING_KEY, sleeping);
+    this.actionError = null;
+    if (!sleeping) { this.reconnect(cx); return; }
+    this.agents = []; this.error = null; this.health = null; this.needHealth = true;
+    const { machine } = this.config;
+    this.busy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("hc", ["machine", "rm", machine], { timeout: 15000 });
+        // Already gone is what sleeping wants; anything else is shown.
+        if (r.code !== 0 && !/not found|no machine|unknown/i.test(`${r.stderr}${r.stdout}`)) {
+          this.actionError = `Sleeping: hc machine rm ${machine} failed: ${failure(r)}`;
+        }
+      } catch (e) {
+        this.actionError = `Sleeping: hc machine rm ${machine} failed: ${message(e)}`;
+      }
+      if (this.actionError) console.log(`paddock-remote: ${this.actionError}`);
+      this.machinePresent = false;
+      this.busy = false;
+      cx.notify();
+    });
+  }
+
+  /**
    * Tell the remote paddock its agent was opened, as its own dashboard does: it raises the
    * agent's `herdr.seen` to its turn, so a finished agent moves from Done to Idle on every screen.
    * A background courtesy (204 when there is nothing to write); a failure is only logged.
@@ -369,7 +405,7 @@ export default class PaddockRemote extends View {
     const { machine } = this.config;
     const head = headerState({
       config: this.config, health: this.health, error: this.error,
-      machinePresent: this.machinePresent, lastOkAt: this.lastOkAt, now,
+      machinePresent: this.machinePresent, lastOkAt: this.lastOkAt, now, sleeping: this.sleeping,
     });
     const dot = head.kind === "ok" ? t.ansi2 : head.kind === "unreachable" ? t.blocked : (t.unknown ?? t.dim);
     const stale = head.kind === "unreachable";
@@ -393,11 +429,16 @@ export default class PaddockRemote extends View {
         .child(div().min_w(0).truncate().text_size(11.5).font_medium().text_color(t.dim).child(machine))
         .child(div().text_size(11.5).text_color(t.dim).child(String(count)))
         .child(div().flex_1())
+        .child(div().id("rr-sleep").px(8).h(22).flex().flex_none().items_center().rounded(6).bg(t.raised)
+          .text_size(11).text_color(this.busy ? t.dim : t.foreground)
+          .when(!this.busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => { cx.stop_propagation(); this.setSleeping(!this.sleeping, cx); }))
+          .child(this.busy ? "…" : this.sleeping ? "Wake" : "Sleep"))
         .when(head.kind === "not-connected", (el) => el.child(this.busy
           ? div().text_size(11).text_color(t.muted).child("Reconnecting…")
           : div().id("rr-reconnect").px(8).h(22).flex().items_center().rounded(6).bg(t.raised)
             .text_size(11).text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => this.reconnect(cx))
+            .on_click((_e, cx) => { cx.stop_propagation(); this.reconnect(cx); })
             .child("Reconnect"))))
       .when(!this.collapsed && head.kind !== "ok", (el) => el.child(div().px(16).pb(6).text_size(11.5).text_color(t.muted).child(head.line)))
       .when(!this.collapsed && Boolean(notice), (el) => el.child(div().px(16).pb(6).text_size(11.5).text_color(t.blocked).child(notice)))
