@@ -46,7 +46,8 @@ green (`ansi2`), on live routes only.
   Your domain (a Cloudflare named tunnel the person runs, from `publicUrl`; connected or not, no
   switch), Public link (switch; 30 min / 2 hours / 7 days when off; when on, a QR code on a white
   tile beside the pairing code in the terminal font, 22px, and the URL), Tailscale (switch; the
-  tailnet URL when on).
+  tailnet URL when on), and under it, only while Tailscale is serving, Remote terminals (switch,
+  off by default; "Lets another computer open this one's agents in Herdr").
 - **Notifications**: Push (switch; off asks "Mute for 1 hour / until 8:00"), When an agent needs
   you, When an agent finishes.
 - **paddock**: MCP bridge (switch), which herdrs it reads (a dot each), the last notification
@@ -68,7 +69,7 @@ paddock runs.
 
 ## How it behaves
 
-- Every button runs the `paddock` CLI (`local`, `stop`, `tailscale`, `tailscale off`,
+- Every button runs the `paddock` CLI (`local`, `stop`, `tailscale`, `tailscale off`, `tailscale --allow-remote-terminals` / `--no-remote-terminals`,
   `start --for 2h`, `tunnel stop`, `update`) or writes the dashboard's own API on
   `127.0.0.1:<port>` (`POST /api/settings/mute`, `PUT /api/settings`). While one runs, the
   buttons give way to a spinning "Starting…" and nothing else can start.

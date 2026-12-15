@@ -581,6 +581,17 @@ export default class Paddock extends View {
         body: actions(busy ? null : quiet("ts-fix", "Repair", t, (_e, cx) => this.act(cx, "Repairing Tailscale", ["tailscale"], 120000, true))) });
     }
 
+    // Remote terminals: only while Tailscale is serving, since it opens /api/core on that listener.
+    let rtItem = null;
+    if (ts?.state === "up") {
+      const rt = ts.remoteTerminals === true;
+      rtItem = setting(t, { id: "rt", title: "Remote terminals", state: rt ? "on" : "off",
+        desc: "Lets another computer open this one's agents in Herdr",
+        control: toggle("rt-toggle", rt, t, (_e, cx) => this.act(cx,
+          rt ? "Turning off remote terminals, restarts paddock" : "Turning on remote terminals, restarts paddock",
+          ["tailscale", rt ? "--no-remote-terminals" : "--allow-remote-terminals"], 120000, true), busy) });
+    }
+
     // Public link (quick tunnel)
     let tnItem;
     if (tn === null && !hasCf) {
@@ -624,7 +635,7 @@ export default class Paddock extends View {
           .child(div().flex_1().min_w(0).truncate().font_family(mono()).text_size(S().body).child(host))
           .child(quiet("own-open", "Open", t, () => this.open(this.named.url))) });
     }
-    return group(t, "Reach it from your phone", [ownItem, tnItem, tsItem]);
+    return group(t, "Reach it from your phone", [ownItem, tnItem, tsItem, rtItem]);
   }
 
   notifications(t) {

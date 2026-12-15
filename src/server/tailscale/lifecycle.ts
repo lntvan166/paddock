@@ -83,14 +83,14 @@ export async function reportTailscale(
   if (up !== true) {
     log(`${glyph("no")} tailscale — enabled but the listener is not up (${up})`);
     log("    the service binds it at startup and logs why it could not; `paddock local` restarts it");
-    return { state: "down", detail: `the listener is not up (${up})`, login: cfg.login };
+    return { state: "down", detail: `the listener is not up (${up})`, login: cfg.login, remoteTerminals: cfg.remoteTerminals };
   }
 
   const bin = find();
   if (bin === null) {
     log(`${glyph("unknown")} tailscale — enabled, but the \`tailscale\` CLI was not found to check its serve config`);
     log(`    listener 127.0.0.1:${port} is up · allows ${cfg.login}`);
-    return { state: "unknown", detail: "the `tailscale` CLI was not found to check its serve config", login: cfg.login };
+    return { state: "unknown", detail: "the `tailscale` CLI was not found to check its serve config", login: cfg.login, remoteTerminals: cfg.remoteTerminals };
   }
 
   // "Could not ask" is not "gone": a throw is reported as unknown, with why.
@@ -100,23 +100,23 @@ export async function reportTailscale(
   } catch (e) {
     log(`${glyph("unknown")} tailscale — could not read the serve config: ${message(e)}`);
     log("    `tailscale serve status` shows it");
-    return { state: "unknown", detail: `could not read the serve config: ${message(e)}`, login: cfg.login };
+    return { state: "unknown", detail: `could not read the serve config: ${message(e)}`, login: cfg.login, remoteTerminals: cfg.remoteTerminals };
   }
   if (!ownsServe(target, port)) {
     log(`${glyph("no")} tailscale — enabled but tailscale serve no longer points at it; run paddock tailscale`);
     log(target === null ? "    nothing is served on HTTPS 443" : `    HTTPS 443 serves ${target}`);
-    return { state: "down", detail: "tailscale serve no longer points at it; run paddock tailscale", login: cfg.login };
+    return { state: "down", detail: "tailscale serve no longer points at it; run paddock tailscale", login: cfg.login, remoteTerminals: cfg.remoteTerminals };
   }
 
   log(`${glyph("yes")} tailscale — https://${cfg.host}`);
   log(`    allows ${cfg.login} · listener 127.0.0.1:${port}`);
-  return { state: "up", url: `https://${cfg.host}`, login: cfg.login, port };
+  return { state: "up", url: `https://${cfg.host}`, login: cfg.login, port, remoteTerminals: cfg.remoteTerminals };
 }
 
 /** What `reportTailscale` found, for `paddock status --json`. */
 export type TailscaleFact =
-  | { state: "up"; url: string; login: string; port: number }
-  | { state: "down" | "unknown"; detail: string; login: string };
+  | { state: "up"; url: string; login: string; port: number; remoteTerminals: boolean }
+  | { state: "down" | "unknown"; detail: string; login: string; remoteTerminals: boolean };
 
 /**
  * `paddock stop`'s share: remove paddock's own 443 serve, keep the setting.

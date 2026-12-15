@@ -131,8 +131,8 @@ export interface StatusReport {
     | null;
   /** Null when Tailscale publishing was never turned on. */
   tailscale:
-    | { state: "up"; url: string; login: string; port: number }
-    | { state: "down" | "unknown"; detail: string; login: string }
+    | { state: "up"; url: string; login: string; port: number; remoteTerminals: boolean }
+    | { state: "down" | "unknown"; detail: string; login: string; remoteTerminals: boolean }
     | null;
   /**
    * The programs the optional features need, as paddock itself finds them (the

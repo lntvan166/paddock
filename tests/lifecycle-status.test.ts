@@ -380,17 +380,25 @@ test("--json: a running tunnel carries its URL and the pairing code the control 
 
 test("--json: tailscale up, and tailscale down with why", async () => {
   const up = await tsStatusJson({});
-  expect(up.tailscale).toEqual({ state: "up", url: `https://${TS_HOST}`, login: "operator@github", port: 8789 });
+  expect(up.tailscale).toEqual({ state: "up", url: `https://${TS_HOST}`, login: "operator@github", port: 8789, remoteTerminals: false });
   expect(up.tools.tailscale).toBe(TS_BIN); // the same lookup paddock tailscale uses
   const down = await tsStatusJson({ health: "nothing answers on 127.0.0.1:8789" });
   expect(down.tailscale.state).toBe("down");
   expect(down.tailscale.detail).toContain("nothing answers");
+  expect(down.tailscale.remoteTerminals).toBe(false);
 });
 
-async function tsStatusJson(o: { health?: true | string }) {
+test("--json: tailscale.remoteTerminals follows tailscale.json, on every state", async () => {
+  const up = await tsStatusJson({ remoteTerminals: true });
+  expect(up.tailscale.remoteTerminals).toBe(true);
+  const down = await tsStatusJson({ remoteTerminals: true, health: "nothing answers on 127.0.0.1:8789" });
+  expect(down.tailscale.remoteTerminals).toBe(true);
+});
+
+async function tsStatusJson(o: { health?: true | string; remoteTerminals?: boolean }) {
   const d = await dir();
   await writeState(d, s);
-  await writeFile(join(d, "tailscale.json"), JSON.stringify({ enabled: true, login: "operator@github", host: TS_HOST }));
+  await writeFile(join(d, "tailscale.json"), JSON.stringify({ enabled: true, login: "operator@github", host: TS_HOST, remoteTerminals: o.remoteTerminals }));
   const { report } = await jsonStatus({
     dir: d, probe: probe(true, "paddock"), tailnetPort: 8789, find: () => TS_BIN,
     run: async () => ({ code: 0, out: servedTo("http://127.0.0.1:8789"), err: "" }),
