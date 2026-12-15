@@ -1,16 +1,17 @@
 import { expect, test } from "bun:test";
 // @ts-expect-error plain JS mod module, no type declarations
 import * as model from "../herdr/paddock-remote/mods/paddock-remote/model.js";
+import { displayState, sectionFor, type Agent } from "@shared/types";
 
 const {
-  groupAgents, attachAddress, notOpenableReason, findAttachTerminal, planOpen, headerState, GROUPS,
+  groupAgents, attachAddress, notOpenableReason, findAttachTerminal, planOpen, headerState, GROUPS, sectionOf, shownState,
   reattachSteps, configNotice,
 } = model;
 
 const agent = (agentId: string, state: string, stateSince: number, name = agentId) => ({ agentId, name, task: "", state, stateSince });
 
 test("groupAgents orders groups, drops empty ones, newest first", () => {
-  expect(GROUPS).toEqual(["blocked", "done", "working", "idle"]);
+  expect(GROUPS).toEqual(["needs-you", "ready", "working", "idle"]);
   const out = groupAgents([
     agent("hc.t1", "working", 10, "api-refactor"),
     agent("hc.t2", "blocked", 5, "flaky-test-fix"),
@@ -19,6 +20,30 @@ test("groupAgents orders groups, drops empty ones, newest first", () => {
   expect(out.map((g: any) => g.label)).toEqual(["Needs you", "Working"]);
   expect(out[1].agents.map((a: any) => a.agentId)).toEqual(["hc.t3", "hc.t1"]);
   expect(groupAgents([])).toEqual([]);
+});
+
+// The mod cannot import src/shared (QuickJS, no bundler), so it mirrors sectionFor. This table pins
+// the mirror to the real thing: a finished core agent whose turn was seen is Idle, not Done.
+const core = (state: string, turn: number | null, seen: number | null, acknowledgedAt: number | null = null) =>
+  ({ ...agent("hc.t1", state, 1), origin: "core", turn, seen, acknowledgedAt });
+const cases = [
+  core("done", 280, 278), core("done", 128, 128), core("done", null, null), core("done", 5, null),
+  core("idle", 3, 3), core("working", 9, 3), core("blocked", 4, 4), core("error", 1, 1),
+  { ...agent("w1:p1", "done", 1), origin: "herdr", turn: null, seen: null, acknowledgedAt: null },
+  { ...agent("w1:p1", "done", 1), origin: "herdr", turn: null, seen: null, acknowledgedAt: 7 },
+];
+const SECTION_TO_GROUP: Record<string, string> = { "needs-you": "needs-you", "ready-unseen": "ready", working: "working", idle: "idle" };
+
+test("sectionOf and shownState agree with paddock's sectionFor and displayState", () => {
+  for (const c of cases) {
+    expect([c.state, c.turn, c.seen, sectionOf(c)]).toEqual([c.state, c.turn, c.seen, SECTION_TO_GROUP[sectionFor(c as unknown as Agent)]]);
+    expect([c.state, c.turn, c.seen, shownState(c)]).toEqual([c.state, c.turn, c.seen, displayState(c as unknown as Agent)]);
+  }
+});
+
+test("a finished agent whose turn was seen sits under Idle", () => {
+  const out = groupAgents([core("done", 280, 278), { ...core("done", 128, 128), agentId: "hc.t7" }]);
+  expect(out.map((g: any) => [g.label, g.agents.map((a: any) => a.agentId)])).toEqual([["Done", ["hc.t1"]], ["Idle", ["hc.t7"]]]);
 });
 
 test("attachAddress maps hc agents, refuses nested and foreign ids", () => {

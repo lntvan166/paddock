@@ -2,21 +2,52 @@
 // No herdr / gpui-kit imports and no Node/Bun APIs, so the mod (QuickJS) and
 // `bun test` can both load it.
 
-/** @typedef {{agentId: string, name: string, task: string, state: string, stateSince: number}} Agent */
+/**
+ * @typedef {{agentId: string, name: string, task: string, state: string, stateSince: number,
+ *   origin?: string, turn?: number | null, seen?: number | null, acknowledgedAt?: number | null}} Agent
+ */
 /** @typedef {{address: string, argv?: string[] | null, foreground?: {argv?: string[]} | null}} LocalTerminal */
 
-export const GROUPS = ["blocked", "done", "working", "idle"];
-export const GROUP_LABELS = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle" };
+export const GROUPS = ["needs-you", "ready", "working", "idle"];
+export const GROUP_LABELS = { "needs-you": "Needs you", ready: "Done", working: "Working", idle: "Idle" };
+/** The theme colour each group's heading uses. */
+export const GROUP_COLORS = { "needs-you": "blocked", ready: "done", working: "working", idle: "idle" };
+
+/**
+ * paddock's `sectionFor` (src/shared/types.ts), which this module cannot import: QuickJS loads it
+ * without a bundler. A test holds the two together. `done` is "finished, not yet read": a core
+ * agent is read once `herdr.seen` reaches its turn, a herdr agent once it was dismissed.
+ * @param {Agent} a
+ * @returns {"needs-you" | "ready" | "working" | "idle"}
+ */
+export function sectionOf(a) {
+  if (a.state === "blocked" || a.state === "error") return "needs-you";
+  if (a.origin === "core" && a.seen != null && a.state !== "working") {
+    return a.turn != null && a.turn > a.seen ? "ready" : "idle";
+  }
+  if (a.state === "done") return a.acknowledgedAt == null ? "ready" : "idle";
+  if (a.state === "working") return "working";
+  return "idle";
+}
+
+/**
+ * paddock's `displayState`: the state a row shows, agreeing with its group.
+ * @param {Agent} a
+ */
+export function shownState(a) {
+  return a.state === "done" && sectionOf(a) === "idle" ? "idle" : a.state;
+}
 
 /**
  * @param {Agent[]} agents
- * @returns {{state: string, label: string, agents: Agent[]}[]}
+ * @returns {{state: string, label: string, color: string, agents: Agent[]}[]}
  */
 export function groupAgents(agents) {
   return GROUPS.map((state) => ({
     state,
     label: GROUP_LABELS[state],
-    agents: agents.filter((a) => a.state === state).sort((a, b) => b.stateSince - a.stateSince),
+    color: GROUP_COLORS[state],
+    agents: agents.filter((a) => sectionOf(a) === state).sort((a, b) => b.stateSince - a.stateSince),
   })).filter((g) => g.agents.length > 0);
 }
 

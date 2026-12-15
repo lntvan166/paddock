@@ -9,8 +9,8 @@
 // commands (Reconnect, opening an agent) run from click handlers.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, run, theme, home, readTextFile, spaces, terminals, checking, window as hostWindow } from "herdr";
-import { groupAgents, attachAddress, notOpenableReason, planOpen, headerState, reattachSteps, configNotice } from "./model.js";
+import { exec, run, theme, home, readTextFile, spaces, terminals, checking, layout, shared, setShared, window as hostWindow } from "herdr";
+import { groupAgents, shownState, attachAddress, notOpenableReason, planOpen, headerState, reattachSteps, configNotice } from "./model.js";
 
 const POLL_FOCUSED = 3000, POLL_UNFOCUSED = 15000;
 /** How often `remote.json`, `hc machine ls` and `/api/health` are read again. */
@@ -55,7 +55,23 @@ function toAgent(a) {
     state: a.state === "error" ? "blocked" : String(a.state ?? "idle"),
     stateSince: Number(a.stateSince) || 0,
     exact: a.stateSinceExact !== false,
+    // The read marker: a finished agent whose turn was seen is Idle, not Done (model.sectionOf).
+    origin: a.origin == null ? undefined : String(a.origin),
+    turn: typeof a.turn === "number" ? a.turn : null,
+    seen: typeof a.seen === "number" ? a.seen : null,
+    acknowledgedAt: typeof a.acknowledgedAt === "number" ? a.acknowledgedAt : null,
   };
+}
+
+const COLLAPSED_KEY = "paddock-remote.collapsed";
+/** The header's height: what a collapsed block keeps. */
+const HEADER_PX = 41;
+
+/** The layout node this mod is drawn in, found by its content. */
+function ownNode(node = layout()) {
+  if (node?.content?.mod === "paddock-remote") return node;
+  for (const child of node?.children ?? []) { const f = ownNode(child); if (f) return f; }
+  return null;
 }
 
 export default class PaddockRemote extends View {
@@ -77,6 +93,7 @@ export default class PaddockRemote extends View {
     this.healthError = null;  // the last /api/health failure, logged once
     this.machinesError = null; // the last `hc machine ls` failure, logged once
     this.delay = 0;
+    this.collapsed = shared(COLLAPSED_KEY) === true;
     if (checking()) return;
     cx.spawn(async (cx) => {
       for (;;) {
@@ -248,10 +265,51 @@ export default class PaddockRemote extends View {
       spaces: spaces().filter((s) => !s.machine && s.named).map((s) => ({ id: s.id, name: s.name })),
       terminals: terminals().map((t) => ({ address: t.address, argv: t.argv, foreground: t.foreground })),
     });
+    this.markOpened(a, cx);
     if (plan.kind === "focus") run("pane.focus", { terminal: plan.terminal });
     else if (plan.kind === "reattach") this.reattach(plan.terminal, plan.argv.map(shellWord).join(" "), cx);
     else if (plan.kind === "tab") run("tab.new", { space: plan.space, name: a.name, argv: plan.argv, focus: true });
     else run("space.new", { name: plan.name, tab: a.name, argv: plan.argv });
+  }
+
+  /**
+   * Tell the remote paddock its agent was opened, as its own dashboard does: it raises the
+   * agent's `herdr.seen` to its turn, so a finished agent moves from Done to Idle on every screen.
+   * A background courtesy (204 when there is nothing to write); a failure is only logged.
+   */
+  markOpened(a, cx) {
+    const url = `${this.config.url}/api/agents/${encodeURIComponent(a.agentId)}/opened`;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await fetch(url, { method: "POST" });
+        if (!r.ok) console.log(`paddock-remote: marking ${a.agentId} opened: HTTP ${r.status}`);
+      } catch (e) {
+        console.log(`paddock-remote: marking ${a.agentId} opened failed: ${message(e)}`);
+      }
+      this.slowAt = 0;
+      cx.notify();
+    });
+  }
+
+  /**
+   * Fold the block to its header, or open it again. The block keeps its place: collapsed it is
+   * resized to the header's height, opened it goes back to the weight it had.
+   */
+  toggle(cx) {
+    const node = ownNode();
+    this.collapsed = !this.collapsed;
+    setShared(COLLAPSED_KEY, this.collapsed);
+    if (node?.id) {
+      if (this.collapsed) {
+        if (node.size?.weight != null) setShared("paddock-remote.weight", node.size.weight);
+        run("layout.resize", { id: node.id, px: HEADER_PX });
+      } else {
+        run("layout.resize", { id: node.id, weight: Number(shared("paddock-remote.weight")) || 1 });
+      }
+    } else {
+      console.log("paddock-remote: no layout block shows this mod; folding the list only");
+    }
+    cx.notify();
   }
 
   /**
@@ -292,7 +350,7 @@ export default class PaddockRemote extends View {
       .when(stale || Boolean(reason), (el) => el.opacity(0.55))
       .when(!reason, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.open(a, cx)))
       .when(Boolean(reason), (el) => el.tooltip(a.task || a.name))
-      .child(this.status(t, a.state))
+      .child(this.status(t, shownState(a)))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(h_flex().h(18).gap(8).items_center()
           .child(div().flex_1().min_w(0).truncate().text_color(reason ? t.muted : t.foreground).child(a.name))
@@ -321,14 +379,16 @@ export default class PaddockRemote extends View {
 
     const rows = groups.flatMap((g) => [
       h_flex().id(`rg-${g.state}`).px(8).pt(8).h(30).flex_none().gap(6).items_center().text_size(11).font_medium()
-        .child(div().truncate().text_color(t[g.state] ?? t.dim).child(g.label))
+        .child(div().truncate().text_color(t[g.color] ?? t.dim).child(g.label))
         .child(div().text_color(t.dim).child(String(g.agents.length))),
       ...g.agents.map((a) => this.row(t, a, now, stale)),
     ]);
 
     return v_flex()
       .size_full().min_h(0).bg(t.chrome).border_t(1).border_color(t.border).text_size(13)
-      .child(h_flex().px(16).h(41).pt(14).pb(5).flex_none().gap(8).items_center()
+      .child(h_flex().id("rr-head").px(16).h(HEADER_PX).pt(14).pb(5).flex_none().gap(8).items_center()
+        .cursor_pointer().on_click((_e, cx) => this.toggle(cx))
+        .child(div().w(10).flex_none().text_size(10).text_color(t.dim).child(this.collapsed ? "▸" : "▾"))
         .child(div().w(7).h(7).flex_none().rounded_full().bg(dot))
         .child(div().min_w(0).truncate().text_size(11.5).font_medium().text_color(t.dim).child(machine))
         .child(div().text_size(11.5).text_color(t.dim).child(String(count)))
@@ -339,11 +399,11 @@ export default class PaddockRemote extends View {
             .text_size(11).text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => this.reconnect(cx))
             .child("Reconnect"))))
-      .when(head.kind !== "ok", (el) => el.child(div().px(16).pb(6).text_size(11.5).text_color(t.muted).child(head.line)))
-      .when(Boolean(notice), (el) => el.child(div().px(16).pb(6).text_size(11.5).text_color(t.blocked).child(notice)))
-      .when(Boolean(this.loopError), (el) => el.child(div().px(16).pb(6).text_size(11.5).text_color(t.blocked).child(`Reading the remote failed: ${this.loopError}`)))
-      .when(Boolean(this.actionError), (el) => el.child(div().px(16).pb(6).text_size(11.5).text_color(t.blocked).child(this.actionError)))
-      .when(count === 0 && head.kind === "ok" && this.lastOkAt !== null, (el) => el.child(div().px(16).text_size(12).text_color(t.dim).child(`No agents on ${machine}.`)))
-      .child(v_flex().id("ra-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(rows));
+      .when(!this.collapsed && head.kind !== "ok", (el) => el.child(div().px(16).pb(6).text_size(11.5).text_color(t.muted).child(head.line)))
+      .when(!this.collapsed && Boolean(notice), (el) => el.child(div().px(16).pb(6).text_size(11.5).text_color(t.blocked).child(notice)))
+      .when(!this.collapsed && Boolean(this.loopError), (el) => el.child(div().px(16).pb(6).text_size(11.5).text_color(t.blocked).child(`Reading the remote failed: ${this.loopError}`)))
+      .when(!this.collapsed && Boolean(this.actionError), (el) => el.child(div().px(16).pb(6).text_size(11.5).text_color(t.blocked).child(this.actionError)))
+      .when(!this.collapsed && count === 0 && head.kind === "ok" && this.lastOkAt !== null, (el) => el.child(div().px(16).text_size(12).text_color(t.dim).child(`No agents on ${machine}.`)))
+      .when(!this.collapsed, (el) => el.child(v_flex().id("ra-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(rows)));
   }
 }
