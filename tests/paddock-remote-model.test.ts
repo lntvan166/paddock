@@ -177,3 +177,24 @@ test("headerState says sleeping before anything else but a missing config", () =
   expect(headerState({ ...base, sleeping: false }).kind).toBe("unreachable");
   expect(headerState({ ...base, config: null, sleeping: true }).kind).toBe("unconfigured");
 });
+
+test("viewOf publishes what another mod needs to draw and open the remote's agents", () => {
+  const { viewOf } = model;
+  const config = { url: "https://mac.example-team.ts.net", machine: "mac" };
+  const head = { kind: "ok", line: "Connected" };
+  const agents = [
+    { ...core("done", 280, 278), name: "api-refactor", task: "Fix login", stateSince: 5, exact: true },
+    { ...core("done", 9, 9), agentId: "hc.t7", name: "docs-cleanup", task: "", stateSince: 9, exact: false },
+    { ...core("blocked", 2, 2), agentId: "hc.vps/t2", name: "flaky-test-fix", task: "", stateSince: 1, exact: true },
+  ];
+  const v = viewOf({ config, head, sleeping: false, busy: false, agents });
+  expect(v).toEqual({
+    machine: "mac", head, sleeping: false, busy: false,
+    agents: [
+      { agentId: "hc.vps/t2", name: "flaky-test-fix", task: "", status: "blocked", section: "needs-you", stateSince: 1, exact: true, reason: "on a machine the remote reaches" },
+      { agentId: "hc.t1", name: "api-refactor", task: "Fix login", status: "done", section: "ready", stateSince: 5, exact: true, reason: null },
+      { agentId: "hc.t7", name: "docs-cleanup", task: "", status: "idle", section: "idle", stateSince: 9, exact: false, reason: null },
+    ],
+  });
+  expect(viewOf({ config: null, head, sleeping: false, busy: false, agents })).toBeNull();
+});

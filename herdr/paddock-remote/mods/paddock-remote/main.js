@@ -9,8 +9,8 @@
 // commands (Reconnect, opening an agent) run from click handlers.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, run, theme, home, readTextFile, spaces, terminals, checking, layout, shared, setShared, window as hostWindow } from "herdr";
-import { groupAgents, shownState, attachAddress, notOpenableReason, planOpen, headerState, reattachSteps, configNotice } from "./model.js";
+import { exec, run, theme, home, readTextFile, spaces, terminals, checking, layout, shared, setShared, nextCommand, props, window as hostWindow } from "herdr";
+import { groupAgents, shownState, viewOf, attachAddress, notOpenableReason, planOpen, headerState, reattachSteps, configNotice } from "./model.js";
 
 const POLL_FOCUSED = 3000, POLL_UNFOCUSED = 15000;
 /** How often `remote.json`, `hc machine ls` and `/api/health` are read again. */
@@ -64,6 +64,13 @@ function toAgent(a) {
 }
 
 const COLLAPSED_KEY = "paddock-remote.collapsed";
+/**
+ * Headless (props.role "headless"): draw nothing, publish the list here for another list to draw
+ * (a patched agent-cards), and take its clicks as commands: paddock-remote.open (the agent in
+ * shared REQUEST_KEY), .sleep, .wake, .reconnect.
+ */
+const VIEW_KEY = "paddock-remote.view";
+const REQUEST_KEY = "paddock-remote.request";
 /** Asleep: no request to the remote, and its hc machine removed (remote.json is kept). */
 const SLEEPING_KEY = "paddock-remote.sleeping";
 /** The header's height: what a collapsed block keeps. */
@@ -97,7 +104,25 @@ export default class PaddockRemote extends View {
     this.delay = 0;
     this.collapsed = shared(COLLAPSED_KEY) === true;
     this.sleeping = shared(SLEEPING_KEY) === true;
+    this.headless = props()?.role === "headless";
+    this.published = "";
     if (checking()) return;
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand();
+        if (!this.config) continue;
+        if (c === "open") {
+          const want = /** @type {any} */ (shared(REQUEST_KEY))?.agentId;
+          const a = this.agents.find((x) => x.agentId === want);
+          if (a) this.open(a, cx);
+          else console.log(`paddock-remote: open: no agent ${String(want)} on ${this.config.machine}`);
+        } else if (c === "sleep") this.setSleeping(true, cx);
+        else if (c === "wake") this.setSleeping(false, cx);
+        else if (c === "reconnect") this.reconnect(cx);
+        else console.log(`paddock-remote: unknown command ${c}`);
+        this.changed(cx);
+      }
+    });
     cx.spawn(async (cx) => {
       for (;;) {
         try {
@@ -108,13 +133,28 @@ export default class PaddockRemote extends View {
           if (why !== this.loopError) console.log(`paddock-remote: reading the remote failed: ${why}`);
           this.loopError = why;
         }
-        cx.notify();
+        this.changed(cx);
         const base = hostWindow()?.active ? POLL_FOCUSED : POLL_UNFOCUSED;
         // Unreachable: back off instead of two failing requests every few seconds.
         this.delay = this.sleeping ? POLL_UNFOCUSED
           : this.error || this.loopError ? Math.min(Math.max(this.delay, base) * 2, BACKOFF_MAX) : base;
         await cx.sleep(this.delay);
       }
+    });
+  }
+
+  /** Redraw, and publish the list when it changed (shared state re-renders every mod). */
+  changed(cx) {
+    const view = viewOf({ config: this.config, head: this.head(), sleeping: this.sleeping, busy: this.busy, agents: this.agents });
+    const text = JSON.stringify(view);
+    if (text !== this.published) { this.published = text; setShared(VIEW_KEY, view); }
+    cx.notify();
+  }
+
+  head() {
+    return headerState({
+      config: this.config, health: this.health, error: this.error,
+      machinePresent: this.machinePresent, lastOkAt: this.lastOkAt, now: Date.now(), sleeping: this.sleeping,
     });
   }
 
@@ -236,7 +276,7 @@ export default class PaddockRemote extends View {
     const { url, machine } = this.config;
     const args = ["remote", "add", url, "--name", machine];
     this.busy = true; this.actionError = null;
-    cx.notify();
+    this.changed(cx);
     cx.spawn(async (cx) => {
       try {
         let r;
@@ -253,7 +293,7 @@ export default class PaddockRemote extends View {
       this.slowAt = 0;
       try { await this.poll(); this.loopError = null; }
       catch (e) { this.loopError = message(e); console.log(`paddock-remote: reading the remote failed: ${this.loopError}`); }
-      cx.notify();
+      this.changed(cx);
     });
   }
 
@@ -290,7 +330,7 @@ export default class PaddockRemote extends View {
     this.agents = []; this.error = null; this.health = null; this.needHealth = true;
     const { machine } = this.config;
     this.busy = true;
-    cx.notify();
+    this.changed(cx);
     cx.spawn(async (cx) => {
       try {
         const r = await exec("hc", ["machine", "rm", machine], { timeout: 15000 });
@@ -304,7 +344,7 @@ export default class PaddockRemote extends View {
       if (this.actionError) console.log(`paddock-remote: ${this.actionError}`);
       this.machinePresent = false;
       this.busy = false;
-      cx.notify();
+      this.changed(cx);
     });
   }
 
@@ -323,7 +363,7 @@ export default class PaddockRemote extends View {
         console.log(`paddock-remote: marking ${a.agentId} opened failed: ${message(e)}`);
       }
       this.slowAt = 0;
-      cx.notify();
+      this.changed(cx);
     });
   }
 
@@ -345,7 +385,7 @@ export default class PaddockRemote extends View {
     } else {
       console.log("paddock-remote: no layout block shows this mod; folding the list only");
     }
-    cx.notify();
+    this.changed(cx);
   }
 
   /**
@@ -367,7 +407,7 @@ export default class PaddockRemote extends View {
       }
       if (this.actionError) console.log(`paddock-remote: ${this.actionError}`);
       run("pane.focus", { terminal });
-      cx.notify();
+      this.changed(cx);
     });
   }
 
@@ -395,6 +435,7 @@ export default class PaddockRemote extends View {
   }
 
   render(cx) {
+    if (this.headless) return div();
     const t = theme();
     if (!this.config && !this.configError) return div();
     const now = Date.now();

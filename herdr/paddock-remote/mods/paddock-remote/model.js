@@ -206,3 +206,30 @@ export function headerState(o) {
   }
   return { kind: "ok", line: "Connected" };
 }
+
+/**
+ * What this mod publishes (shared "paddock-remote.view") so another list, such as a patched
+ * agent-cards, can draw the remote's agents as its own rows and open them through this mod's
+ * commands. Agents come in group order, newest first; `status` is what a row shows.
+ * @param {{config: {url: string, machine: string} | null, head: {kind: string, line: string},
+ *   sleeping: boolean, busy: boolean, agents: Agent[]}} o
+ */
+export function viewOf(o) {
+  if (!o.config) return null;
+  return {
+    machine: o.config.machine,
+    head: o.head,
+    sleeping: o.sleeping,
+    busy: o.busy,
+    agents: groupAgents(o.agents).flatMap((g) => g.agents.map((a) => ({
+      agentId: a.agentId,
+      name: a.name,
+      task: a.task,
+      status: shownState(a),
+      section: g.state,
+      stateSince: a.stateSince,
+      exact: /** @type {any} */ (a).exact !== false,
+      reason: notOpenableReason(a.agentId),
+    }))),
+  };
+}
