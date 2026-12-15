@@ -120,16 +120,19 @@ function relayUpgrade(req: Request, srv: Server<WsData>, o: TailnetListenerOpts)
     return Response.json({ ok: false, detail: "cross-origin rejected" }, { status: 403 });
   }
   const upgraded = srv.upgrade(req, { data: { relay: { child: null, closed: false } } });
-  return upgraded ? undefined : new Response("upgrade failed", { status: 400 });
+  return upgraded ? undefined : Response.json({ ok: false, detail: "upgrade failed" }, { status: 400 });
 }
 
 /**
  * One handler for both kinds of socket on this listener: a relay socket (marked
  * at upgrade) goes to the relay, everything else to the hub's handlers
- * unchanged. Only the frame cap differs from the main listener's.
+ * unchanged. Only the frame cap differs from the main listener's: `...hub`
+ * carries every other option the hub sets, so one added there later reaches
+ * this listener too. The hub's own `message()` still drops frames over 1 KB.
  */
 function dispatchSocket(hub: WebSocketHandler<WsData>, relay: RelaySocket | undefined): WebSocketHandler<WsData> {
   return {
+    ...hub,
     maxPayloadLength: TAILNET_MAX_FRAME,
     open(ws) {
       if (ws.data.relay !== undefined) {

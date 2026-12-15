@@ -98,17 +98,22 @@ export function relaySocket(o: {
       o.log("relay: opened, herdr-core connect started");
 
       // Pumped as it arrives: hc's protocol is interactive, so buffering a
-      // whole output would stall it.
-      void (async () => {
+      // whole output would stall it. Stops early only when the SOCKET is gone;
+      // a child that exited still has its last bytes in the pipe, and those
+      // are often the error the remote hc needs.
+      const pumped = (async () => {
         for await (const chunk of child.stdout) {
           if (conn.closed) break;
           ws.sendBinary(chunk);
         }
       })().catch((err) => o.log(`relay: reading herdr-core connect failed (${String(err)})`));
 
+      // The socket closes on the child's side only after BOTH the exit and the
+      // drain, so nothing it wrote before exiting is cut off.
       void child.exited.then(
-        (code) => {
+        async (code) => {
           o.log(`relay: herdr-core connect exited with ${code}`);
+          await pumped;
           if (conn.closed) return;
           conn.closed = true;
           ws.close(code === 0 ? 1000 : 1011, `herdr-core connect exited with ${code}`);

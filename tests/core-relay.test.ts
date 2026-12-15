@@ -122,7 +122,7 @@ test("child exit closes the socket and logs the code", async () => {
   s.relay.open(s.ws);
   s.f.exit(3);
   await Bun.sleep(5);
-  expect(s.closes).toHaveLength(1);
+  expect(s.closes).toEqual([{ code: 1011, reason: "herdr-core connect exited with 3" }]);
   expect(s.logs).toContain("relay: herdr-core connect exited with 3");
   // The socket's own close event, after the child is already gone, kills nothing.
   s.relay.close(s.ws, 1011, "herdr-core connect exited with 3");
@@ -142,4 +142,25 @@ test("frames after the relay closed are dropped, not written", () => {
   s.relay.close(s.ws, 1000, "");
   s.relay.message(s.ws, "late");
   expect(s.f.written).toEqual([]);
+});
+
+test("a clean exit closes 1000", async () => {
+  const s = setup();
+  s.relay.open(s.ws);
+  s.f.exit(0);
+  await Bun.sleep(5);
+  expect(s.closes).toEqual([{ code: 1000, reason: "herdr-core connect exited with 0" }]);
+});
+
+test("output written just before the child exits is sent before the socket closes", async () => {
+  const s = setup();
+  const order: string[] = [];
+  s.ws.sendBinary = (b) => { s.sent.push(b); order.push("send"); };
+  s.ws.close = (code, reason) => { s.closes.push({ code, reason }); order.push("close"); };
+  s.relay.open(s.ws);
+  s.f.emit(new TextEncoder().encode("error: version mismatch\n"));
+  s.f.exit(2);
+  await Bun.sleep(5);
+  expect(order).toEqual(["send", "close"]);
+  expect(new TextDecoder().decode(s.sent[0])).toBe("error: version mismatch\n");
 });

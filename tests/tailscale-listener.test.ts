@@ -256,7 +256,6 @@ const RELAY_WS = {
   "Sec-WebSocket-Version": "13",
 };
 
-
 /**
  * A WebSocket client over a raw socket. Not the global `WebSocket`: the suite
  * runs in one process and a component test's happy-dom replaces that global
