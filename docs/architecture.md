@@ -215,9 +215,13 @@ records the measurements they rest on.
 | `herdr-core/supervisor.ts` | Snapshot, then events, into the store under origin `core`. Logs a missing core once and retries; `firstAttempt()` is what boot waits on. |
 | `herdr-core/actions.ts` | `HerdrActions` for core ids. Dialog keys and option digits go only to a live `permission` or `question` prompt; `dialogRuns` splits a dialog key list into core key presses and text for `typeText`. |
 | `herdr-core/app-socket.ts` | The running app's command socket. Used only to rename spaces and tabs. |
-| `herdr-core/relay.ts` | `/api/core`: one `herdr-core connect` child per WebSocket, bytes piped both ways untouched. The argv is fixed before the socket opens (`connect`, plus `--session` only when paddock watches a non-default session); nothing a client sends is ever read as a command. Waits for the send buffer under backpressure and before closing, so herdr-core's last output (often its error) reaches the client. Mounted by `tailscale/listener.ts` only, behind the identity gate, and only when `tailscale.json` has `remoteTerminals: true`; otherwise `403` naming `paddock tailscale --allow-remote-terminals`. Decision 38. |
+| `herdr-core/relay.ts` | `/api/core`: one `herdr-core connect` child per WebSocket, bytes piped both ways untouched. The argv is fixed before the socket opens: always `herdr-core connect`, no `--session`, because paddock watches herdr-core's default session (`locateCoreSocket` never reads `HC_SESSION`); the child runs with `HC_SESSION` taken out of its env (`relayEnv`) so it attaches to that same session. With `PADDOCK_HC_SOCKET` set paddock reads a core `herdr-core connect` cannot be pointed at, so the relay is disabled (`relayBlockedBy`): one INFO line at startup, and `/api/core` answers `403` with that reason. Nothing a client sends is ever read as a command. Waits for the send buffer under backpressure and before closing, so herdr-core's last output (often its error) reaches the client. Mounted by `tailscale/listener.ts` only, behind the identity gate, and only when `tailscale.json` has `remoteTerminals: true`; otherwise `403` naming `paddock tailscale --allow-remote-terminals`. Decision 38. |
 | `remote/pipe.ts` | `paddock pipe <url>`, the command `hc machine add --via` runs on the desktop: stdin to `<url>/api/core`, binary frames to stdout, nothing else on stdout. Diagnostics are one line on stderr; it sends no `Origin`, so the relay can tell it from a browser page. |
-| `remote/command.ts` | `paddock remote add <url> [--name]` and `rm`: checks the remote's `/api/health` (`remoteTerminals`, and its herdr-core version against the local `hc`), registers it as a `--temp` hc machine whose `--via` is `paddock pipe <url>`, and writes `remote.json` (`{url, machine}`) in paddock's config dir for the `paddock-remote` mod. `rm` undoes both. |
+| `remote/command.ts` | `paddock remote add <url> [--name]` and `rm`: checks the remote's `/api/health` (`remoteTerminals`, and its herdr-core version against the local `hc`), registers it as a `--temp` hc machine whose `--via` is `paddock pipe <url>` (replacing a same-named machine only when `relayMachines` says it is a paddock relay; refusing a URL with a path, query or fragment), and writes `remote.json` (`{url, machine}`) in paddock's config dir for the `paddock-remote` mod. `rm` undoes both. |
+| `herdr-core/tree.ts` | The app's spaces and tabs for the Spaces screen, named from the app's layout document, which is read and never written. |
+| `actions-by-origin.ts` | One `HerdrActions` over both backends, routed by id: a core id (`hc.…`) goes to the core, anything else to terminal herdr. Knows neither backend. |
+| `spaces-read.ts` | The Spaces read over both backends, each side failing on its own. Knows neither backend. |
+| `paths.ts` | paddock's tilde convention (`tildeise`, `expandHome`), which both trees apply. |
 
 The Herdr app mod (`herdr/paddock/`) is not part of the server: it is a gpui-kit panel the
 app runs, which drives paddock only through its CLI (`paddock status --json`, `local`, `stop`,
@@ -226,16 +230,13 @@ app runs, which drives paddock only through its CLI (`paddock status --json`, `l
 always matches the paddock that installed it, and `layout.ts` adds its button and panel to a
 layout (a pure function over the layout tree). `paddock status --json` is built by the same
 report functions as the human lines, so the two cannot disagree.
+
 The `paddock-remote` mod (`herdr/paddock-remote/`) is its sibling and not part of the server
 either: it reads `remote.json`, polls the remote paddock's `GET /api/agents` (with
 `If-None-Match`), and opens an agent as a local tab running `hc attach <machine>/<t>`. A relay
 machine is never listed by this machine's own paddock: `relayMachines` in
 `herdr-core/adapter.ts` hides a temporary machine whose `--via` runs `paddock … pipe`, whatever
 `agents.machines` says, so the phone does not see the remote's agents twice.
-| `herdr-core/tree.ts` | The app's spaces and tabs for the Spaces screen, named from the app's layout document, which is read and never written. |
-| `actions-by-origin.ts` | One `HerdrActions` over both backends, routed by id: a core id (`hc.…`) goes to the core, anything else to terminal herdr. Knows neither backend. |
-| `spaces-read.ts` | The Spaces read over both backends, each side failing on its own. Knows neither backend. |
-| `paths.ts` | paddock's tilde convention (`tildeise`, `expandHome`), which both trees apply. |
 
 ### Dependency direction
 
@@ -632,7 +633,7 @@ here. `.env.example` is the copy an operator edits.
 | `PADDOCK_HOST_ID` | `local` | The label for this machine in the header. |
 | `PADDOCK_HERDR_SOCKET` | `$HOME/.config/herdr/herdr.sock` | Where herdr's socket is. |
 | `PADDOCK_MACHINES` | unset | `local` or `all`: overrides the `agents.machines` setting (see `docs/settings.md`). `local` hides terminals on machines the Herdr app added over SSH (herdr-core's `machine/t7` addresses) from the Agents and Spaces screens, notifications, the MCP tools and every action. Anything else is named at startup and ignored. |
-| `PADDOCK_HC_SOCKET` | unset | Where the herdr-core (Herdr desktop app) socket is. When unset it is found in order: `HC_SOCKET`, `$XDG_RUNTIME_DIR/herdr-core/default.sock`, `/run/user/<uid>/herdr-core/default.sock`, `$XDG_STATE_HOME/herdr-core/default/default.sock` (default `~/.local/state`). A missing core is not fatal. |
+| `PADDOCK_HC_SOCKET` | unset | Where the herdr-core (Herdr desktop app) socket is. When unset it is found in order: `HC_SOCKET`, `$XDG_RUNTIME_DIR/herdr-core/default.sock`, `/run/user/<uid>/herdr-core/default.sock`, `$XDG_STATE_HOME/herdr-core/default/default.sock` (default `~/.local/state`). A missing core is not fatal. Set, it disables the `/api/core` relay, since `herdr-core connect` cannot be pointed at a socket path. |
 | `PADDOCK_HERDR_WAIT_MS` | `60000` | How long a paddock started BEFORE herdr waits for the socket to appear, in ms. `0` refuses immediately, which is what paddock did before the wait existed. Only a missing or unserved socket is waited on — a wrong path, an unreadable one, or a protocol mismatch still fails at once. Anything unparseable falls back to the default rather than to `0`. |
 | `PADDOCK_SERVICE` | unset | Set by the unit `paddock local` writes — `systemd` or `launchd` — never by hand. Recorded as `managedBy` in `paddock.state.json`, so `stop` removes the service through its manager instead of signalling a supervised process, and `local` may replace its own instance. Any other value is ignored. |
 | `PADDOCK_NO_SERVICE` | unset | `1` turns the `paddock local` service off entirely: `local` refuses, `stop` and `status` never ask systemd/launchd. For a container with no user session, and set by every test that spawns paddock — no test may reach a real service manager. |

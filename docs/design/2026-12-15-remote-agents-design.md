@@ -99,7 +99,10 @@ Not yet exercised: the real network leg (tailnet HTTPS through
   hc reconnects; acceptable for a switch flipped once). Off answers `403` with a
   sentence saying how to turn it on. *(builder-check call)*
 - Every connection spawns `herdr-core connect` (same resolution as hc's own
-  line; `--session` only if paddock itself watches a non-default session) and
+  line; no `--session`: paddock watches herdr-core's default session, so the
+  child runs with `HC_SESSION` removed from its env to reach that same one. With
+  `PADDOCK_HC_SOCKET` set, paddock reads a socket `connect` cannot be pointed
+  at, so the relay is disabled, logged at INFO and answered `403` with why) and
   pipes bytes both ways untouched. Nothing the client sends is interpreted as a
   command. Child killed when the socket closes; socket closed when the child
   exits; the exit reason logged at INFO (never swallowed).
@@ -110,9 +113,10 @@ Not yet exercised: the real network leg (tailnet HTTPS through
 - **Versions:** the relay only ever runs `connect`, so `hc machine update` and
   `add --install` (which need other remote lines) do not work through it, by
   design: no allowlist of extra lines. Instead `/api/health` reports the
-  remote's herdr-core version; `paddock remote add` and the list header compare
-  it with the local one and, on a mismatch hc refuses, say which side to update
-  and how. Updating stays manual on each machine. *(builder-check call)*
+  remote's herdr-core version; `paddock remote add` compares it with the local
+  one and, on a mismatch, says which side to update and how. The mod's list
+  header does not show the mismatch (ruled deferred: `remote add` is where it is
+  said). Updating stays manual on each machine. *(builder-check call)*
 
 ### 4.2 Desktop side: `paddock pipe <url>`
 
@@ -132,7 +136,11 @@ moves the real binary does not break it. *(builder-check call)*
 1. `GET <url>/api/health` to check reachability and that relay is enabled
    (health gains a boolean `remoteTerminals`).
 2. `hc machine add --temp --name <name> --via '<abs path to paddock> pipe <url>'`.
-   Default name: the remote's short host name, sanitised.
+   Default name: the remote's short host name, sanitised. The URL is the
+   paddock's address alone; one with a path, query or fragment is refused. A
+   machine of that name already there is replaced only when it is a paddock
+   relay; any other (an ssh machine the operator added) is refused, naming
+   `--name`.
 3. Writes `{url, machine}` to `remote.json` in paddock's config dir. That file
    is the mod's only configuration (Herdr mods have no settings mechanism; the
    layout is shared via the operator's dotfiles and must not carry it). It is
@@ -161,7 +169,8 @@ render.
   in state. Style follows `agent-cards` (heading with count, compact rows); no
   avatars required.
 - **Header:** "<name>" with a dot for reachable / unreachable / relay off, and a
-  one-line reason when not reachable.
+  one-line reason when not reachable. It does not compare hc versions: the
+  version-mismatch line is shown by `paddock remote add` (4.1), a deferred ruling.
 - **Open:** maps `agentId` `hc.t7` → `<machine>/t7` (agents whose id is not
   `hc.`-prefixed — terminal-herdr agents — are listed but not openable, with a
   muted reason; so are ids that are not a plain terminal id `t[0-9a-z]+`,
@@ -172,8 +181,10 @@ render.
   - else if a tab was started as that attach and it has ended (its `argv` ENDS
     with `$0 hc attach <machine>/t7`: Herdr wraps a tab's argv in the user's
     shell, `zsh -ic '"$@"; exec "$0" -i' zsh hc attach …`) and the wrapper's
-    shell is idle in the foreground, type the attach into it, each word
-    single-quoted, with `hc send` and focus it. If another program runs in that
+    shell is idle in the foreground (exactly `[shell, "-i"]`; the wrapper
+    itself in the foreground, `zsh -ic …`, is still starting and is focused),
+    clear its line with `hc keys <t> ctrl+u`, then type the attach into it, each
+    word single-quoted, with `hc send` and focus it. If another program runs in that
     shell (vim, ssh), it is never typed into: a new tab opens instead;
   - agents whose id carries a machine of the remote's own (`hc.vps/t7`, when the
     remote paddock is set to show all machines) are listed but not openable,
