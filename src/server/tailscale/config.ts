@@ -15,9 +15,16 @@ export interface TailscaleConfig {
   login: string;
   /** This machine's tailnet DNS name. */
   host: string;
+  /**
+   * Whether the tailnet listener also serves `/api/core`, the relay a Herdr
+   * app on another machine connects through. CLI-only opt-in
+   * (`paddock tailscale --allow-remote-terminals`); an older file without the
+   * key reads as false.
+   */
+  remoteTerminals: boolean;
 }
 
-const KEYS = ["enabled", "login", "host"];
+const KEYS = ["enabled", "login", "host", "remoteTerminals"];
 
 export const tailscaleConfigFile = (dir: string): string => join(dir, "tailscale.json");
 
@@ -52,13 +59,16 @@ export async function readTailscaleConfig(
   if (typeof o.enabled !== "boolean") return reject("`enabled` must be a boolean");
   if (typeof o.login !== "string" || o.login === "") return reject("`login` must be a non-empty string");
   if (typeof o.host !== "string" || o.host === "") return reject("`host` must be a non-empty string");
+  if (o.remoteTerminals !== undefined && typeof o.remoteTerminals !== "boolean") {
+    return reject("`remoteTerminals` must be a boolean");
+  }
   if (!o.enabled) return null;
-  return { enabled: true, login: o.login, host: o.host };
+  return { enabled: true, login: o.login, host: o.host, remoteTerminals: o.remoteTerminals === true };
 }
 
 export async function writeTailscaleConfig(dir: string, c: TailscaleConfig): Promise<void> {
   await writeRecord(dir, tailscaleConfigFile(dir), {
-    enabled: c.enabled, login: c.login.toLowerCase(), host: c.host,
+    enabled: c.enabled, login: c.login.toLowerCase(), host: c.host, remoteTerminals: c.remoteTerminals,
   });
 }
 

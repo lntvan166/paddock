@@ -6,7 +6,7 @@ import { qrMatrix } from "@server/qr";
 import {
   findTailscale, ownsServe, readNode, serveOff, serveOn, servedTarget,
 } from "@server/tailscale/cli";
-import { removeTailscaleConfig, writeTailscaleConfig } from "@server/tailscale/config";
+import { readTailscaleConfig, removeTailscaleConfig, writeTailscaleConfig } from "@server/tailscale/config";
 import { isTailnetRefusal } from "@server/tailscale/gate";
 import { tailnetHealth } from "@server/tailscale/lifecycle";
 import { glyph, say } from "@server/term";
@@ -19,6 +19,11 @@ export interface TailscaleOpts {
   tailnetPort: number;
   /** `--login`: the Tailscale user to allow instead of the machine's owner. */
   loginOverride?: string;
+  /**
+   * `--allow-remote-terminals` (true) / `--no-remote-terminals` (false);
+   * undefined keeps whatever `tailscale.json` already says.
+   */
+  remoteTerminals?: boolean;
   service: ServiceChoice | undefined;
   run?: Run;
   find?: () => string | null;
@@ -197,8 +202,11 @@ export async function runTailscale(o: TailscaleOpts): Promise<number> {
     );
   }
 
-  // 6. The service reads this file at startup only, hence the restart.
-  await writeTailscaleConfig(o.dir, { enabled: true, login, host: node.host });
+  // 6. The service reads this file at startup only, hence the restart. An
+  // unspecified `remoteTerminals` keeps the stored value, so re-running
+  // `paddock tailscale` never silently turns the relay off.
+  const remoteTerminals = o.remoteTerminals ?? (await readTailscaleConfig(o.dir, log))?.remoteTerminals ?? false;
+  await writeTailscaleConfig(o.dir, { enabled: true, login, host: node.host, remoteTerminals });
 
   // 7. Wait on the listener `serve` will forward to, not on 8787: the default
   // port answering says nothing about whether the tailnet one was bound.
@@ -256,6 +264,7 @@ export async function runTailscale(o: TailscaleOpts): Promise<number> {
   // 10.
   log(`${glyph("yes")} tailscale — ${url}`);
   log(`    allows ${login} · listener 127.0.0.1:${o.tailnetPort}`);
+  log(`    remote terminals: ${remoteTerminals ? "on" : "off"}`);
   const colour = o.colour ?? false;
   if (wantsQr({ colour, columns: o.columns ?? 0, rows: o.rows ?? 0 })) {
     log("");
@@ -280,6 +289,11 @@ export async function runTailscaleOff(o: TailscaleOpts): Promise<number> {
   // `off` removes whoever is allowed; a login there means a mistyped command.
   if (o.loginOverride !== undefined) {
     log(`${glyph("no")} tailscale off — takes no --login; \`paddock tailscale off\` removes the allowed login, whoever it is`);
+    return 1;
+  }
+
+  if (o.remoteTerminals !== undefined) {
+    log(`${glyph("no")} tailscale off — takes no --allow-remote-terminals or --no-remote-terminals; \`paddock tailscale off\` removes the whole config`);
     return 1;
   }
 

@@ -298,11 +298,17 @@ if (command === "tailscale") {
     warn("paddock: --login needs a Tailscale login name (e.g. `--login operator@github`)");
     process.exit(1);
   }
+  if (flags.has("--allow-remote-terminals") && flags.has("--no-remote-terminals")) {
+    warn("paddock: --allow-remote-terminals and --no-remote-terminals contradict each other");
+    process.exit(1);
+  }
   const dir = defaultConfigDir();
   const opts = {
     dir,
     tailnetPort: TAILNET_PORT,
     loginOverride: values.get("--login"),
+    remoteTerminals: flags.has("--allow-remote-terminals") ? true
+      : flags.has("--no-remote-terminals") ? false : undefined,
     service: serviceManager({ configDir: dir }),
     colour: useColour(process.env, Boolean(process.stdout.isTTY)),
     columns: process.stdout.columns ?? 0,

@@ -223,7 +223,9 @@ describe("runTailscale", () => {
       },
     });
     expect(await runTailscale(w.opts(d))).toBe(0);
-    expect(await configOf(d)).toEqual({ enabled: true, login: "operator@github", host: HOST });
+    expect(await configOf(d)).toEqual({
+      enabled: true, login: "operator@github", host: HOST, remoteTerminals: false,
+    });
     const i = (e: string) => w.events.indexOf(e);
     expect(i("restart")).toBeGreaterThan(i(`run ${SERVE_STATUS_ARGV}`));
     expect(i("tailnet 8789")).toBeGreaterThan(i("restart"));
@@ -359,6 +361,24 @@ describe("runTailscale", () => {
     expect(again.out()).toBe(first.out());
   });
 
+  test("remoteTerminals: true is written; undefined keeps it; false clears it", async () => {
+    const d = await tmp();
+    const on = world();
+    expect(await runTailscale(on.opts(d, { remoteTerminals: true }))).toBe(0);
+    expect((await configOf(d)).remoteTerminals).toBe(true);
+    expect(on.out()).toContain("remote terminals: on");
+
+    const keep = world({ answers: { [SERVE_STATUS_ARGV]: { out: OURS } } });
+    expect(await runTailscale(keep.opts(d, { remoteTerminals: undefined }))).toBe(0);
+    expect((await configOf(d)).remoteTerminals).toBe(true);
+    expect(keep.out()).toContain("remote terminals: on");
+
+    const off = world({ answers: { [SERVE_STATUS_ARGV]: { out: OURS } } });
+    expect(await runTailscale(off.opts(d, { remoteTerminals: false }))).toBe(0);
+    expect((await configOf(d)).remoteTerminals).toBe(false);
+    expect(off.out()).toContain("remote terminals: off");
+  });
+
   test("the QR is printed when the terminal can hold it", async () => {
     const d = await tmp();
     const w = world();
@@ -370,7 +390,7 @@ describe("runTailscale", () => {
 describe("runTailscaleOff", () => {
   test("--login with off is refused before anything is touched", async () => {
     const d = await tmp();
-    await writeTailscaleConfig(d, { enabled: true, login: "operator@github", host: HOST });
+    await writeTailscaleConfig(d, { enabled: true, login: "operator@github", host: HOST, remoteTerminals: false });
     const w = world();
     expect(await runTailscaleOff(w.opts(d, { loginOverride: "operator@github" }))).toBe(1);
     expect(w.lines.length).toBe(1);
@@ -379,9 +399,19 @@ describe("runTailscaleOff", () => {
     expect(existsSync(tailscaleConfigFile(d))).toBe(true);
   });
 
+  test("--allow-remote-terminals with off is refused like --login", async () => {
+    const d = await tmp();
+    await writeTailscaleConfig(d, { enabled: true, login: "operator@github", host: HOST, remoteTerminals: true });
+    const w = world();
+    expect(await runTailscaleOff(w.opts(d, { remoteTerminals: true }))).toBe(1);
+    expect(w.out()).toContain("takes no --allow-remote-terminals");
+    expect(w.events).toEqual([]);
+    expect(existsSync(tailscaleConfigFile(d))).toBe(true);
+  });
+
   test("removes our serve, the config, and restarts the service", async () => {
     const d = await tmp();
-    await writeTailscaleConfig(d, { enabled: true, login: "operator@github", host: HOST });
+    await writeTailscaleConfig(d, { enabled: true, login: "operator@github", host: HOST, remoteTerminals: false });
     const w = world({ answers: { [SERVE_STATUS_ARGV]: { out: OURS } } });
     expect(await runTailscaleOff(w.opts(d))).toBe(0);
     expect(w.events).toContain(`run ${SERVE_OFF_ARGV}`);
@@ -392,7 +422,7 @@ describe("runTailscaleOff", () => {
 
   test("off removes only our serve", async () => {
     const d = await tmp();
-    await writeTailscaleConfig(d, { enabled: true, login: "operator@github", host: HOST });
+    await writeTailscaleConfig(d, { enabled: true, login: "operator@github", host: HOST, remoteTerminals: false });
     const w = world({ answers: { [SERVE_STATUS_ARGV]: { out: serveJson("http://127.0.0.1:3000") } } });
     expect(await runTailscaleOff(w.opts(d))).toBe(0);
     expect(w.events).not.toContain(`run ${SERVE_OFF_ARGV}`);
@@ -402,7 +432,7 @@ describe("runTailscaleOff", () => {
 
   test("a serve status that cannot be read is reported; config still removed, still restarted, exit 1", async () => {
     const d = await tmp();
-    await writeTailscaleConfig(d, { enabled: true, login: "operator@github", host: HOST });
+    await writeTailscaleConfig(d, { enabled: true, login: "operator@github", host: HOST, remoteTerminals: false });
     const w = world({ answers: { [SERVE_STATUS_ARGV]: { code: 1, err: "permission denied" } } });
     expect(await runTailscaleOff(w.opts(d))).toBe(1);
     expect(w.out()).toContain("permission denied");
@@ -420,7 +450,7 @@ describe("runTailscaleOff", () => {
 
   test("no tailscale binary: config still removed, exit 1", async () => {
     const d = await tmp();
-    await writeTailscaleConfig(d, { enabled: true, login: "operator@github", host: HOST });
+    await writeTailscaleConfig(d, { enabled: true, login: "operator@github", host: HOST, remoteTerminals: false });
     const w = world({ found: null });
     expect(await runTailscaleOff(w.opts(d))).toBe(1);
     expect(existsSync(tailscaleConfigFile(d))).toBe(false);

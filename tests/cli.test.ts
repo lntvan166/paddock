@@ -394,5 +394,8 @@ test("tailscale is a command; its positionals and --login are captured", () => {
   expect(q.command).toBe("tailscale");
   expect(q.args).toEqual([]);
   expect(q.values.get("--login")).toBe("operator@github");
-  expect(USAGE).toContain("paddock tailscale [off]   publish on your tailnet (Tailscale)");
+  expect(USAGE).toContain("paddock tailscale [off] [--allow-remote-terminals | --no-remote-terminals]");
+  const r = parseArgs(["tailscale", "--allow-remote-terminals"]);
+  expect(r.flags.has("--allow-remote-terminals")).toBe(true);
+  expect(r.args).toEqual([]);
 });
