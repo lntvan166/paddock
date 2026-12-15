@@ -48,10 +48,14 @@ unreachable the last list stays, faded.
 ## How it behaves
 
 - Click a row: if a local terminal already runs `hc attach mac/t7`, it is focused (`pane.focus`);
-  else a tab named after the agent opens in the local space named `mac` (`tab.new`), or that
-  space is made with it (`space.new`). Clicking again focuses, never duplicates.
+  else a tab named after the agent opens in the local space named `mac` (`tab.new`; only a
+  space someone named, not one that reads `mac` after its folder), or that space is made with it
+  (`space.new`). Clicking again focuses, never duplicates.
 - `GET <url>/api/agents` every 3 seconds while the window is focused, every 15 otherwise, with
-  `If-None-Match` when it has an `ETag` (a `304` costs no body). `GET <url>/api/health` at start,
+  `If-None-Match` when it has an `ETag` (a `304` costs no body). While the remote is
+  unreachable the interval doubles, up to 60 seconds, and failures are logged only when the
+  reason changes; the first success goes back to the normal interval. A round that throws is
+  shown under the header and the loop goes on. `GET <url>/api/health` at start,
   after a failed read and every 30 seconds; `hc machine ls --json` and `remote.json` every 30
   seconds.
 - Reconnect runs `paddock remote add <url> --name <machine>` (from PATH, then

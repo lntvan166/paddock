@@ -15,6 +15,8 @@ import { groupAgents, attachAddress, notOpenableReason, planOpen, headerState } 
 const POLL_FOCUSED = 3000, POLL_UNFOCUSED = 15000;
 /** How often `remote.json`, `hc machine ls` and `/api/health` are read again. */
 const SLOW_EVERY = 30000;
+/** While the remote is unreachable the interval doubles, up to this. */
+const BACKOFF_MAX = 60000;
 
 const message = (e) => (e && e.message) || String(e);
 
@@ -60,12 +62,26 @@ export default class PaddockRemote extends View {
     this.polling = false;
     this.busy = false;        // Reconnect running
     this.actionError = null;  // Reconnect's failure
+    this.loopError = null;    // a round that threw: shown, and the loop goes on
+    this.healthError = null;  // the last /api/health failure, logged once
+    this.machinesError = null; // the last `hc machine ls` failure, logged once
+    this.delay = 0;
     if (checking()) return;
     cx.spawn(async (cx) => {
       for (;;) {
-        await this.poll();
+        try {
+          await this.poll();
+          this.loopError = null;
+        } catch (e) {
+          const why = message(e);
+          if (why !== this.loopError) console.log(`paddock-remote: reading the remote failed: ${why}`);
+          this.loopError = why;
+        }
         cx.notify();
-        await cx.sleep(hostWindow()?.active ? POLL_FOCUSED : POLL_UNFOCUSED);
+        const base = hostWindow()?.active ? POLL_FOCUSED : POLL_UNFOCUSED;
+        // Unreachable: back off instead of two failing requests every few seconds.
+        this.delay = this.error || this.loopError ? Math.min(Math.max(this.delay, base) * 2, BACKOFF_MAX) : base;
+        await cx.sleep(this.delay);
       }
     });
   }
@@ -128,10 +144,15 @@ export default class PaddockRemote extends View {
     this.ok();
   }
 
-  ok() { this.error = null; this.lastOkAt = Date.now(); }
+  ok() {
+    if (this.error) console.log(`paddock-remote: ${this.config.url} answers again`);
+    this.error = null;
+    this.lastOkAt = Date.now();
+  }
 
+  /** Logged on a change of reason only, not on every failing poll. */
   failed(why) {
-    console.log(`paddock-remote: ${this.config.url}/api/agents failed: ${why}`);
+    if (why !== this.error) console.log(`paddock-remote: ${this.config.url}/api/agents failed: ${why}`);
     this.error = why;
     this.etag = null;
     this.needHealth = true;
@@ -143,8 +164,11 @@ export default class PaddockRemote extends View {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       this.health = await r.json();
       this.needHealth = false;
+      this.healthError = null;
     } catch (e) {
-      console.log(`paddock-remote: ${this.config.url}/api/health failed: ${message(e)}`);
+      const why = message(e);
+      if (why !== this.healthError) console.log(`paddock-remote: ${this.config.url}/api/health failed: ${why}`);
+      this.healthError = why;
       this.health = null;
     }
   }
@@ -155,9 +179,12 @@ export default class PaddockRemote extends View {
       if (r.code !== 0) throw new Error(failure(r));
       const names = (JSON.parse(r.stdout).machines ?? []).map((m) => m.name);
       this.machinePresent = names.includes(this.config.machine);
+      this.machinesError = null;
     } catch (e) {
       // Unknown is not "absent": keep the last answer rather than offer a Reconnect on a guess.
-      console.log(`paddock-remote: hc machine ls failed: ${message(e)}`);
+      const why = message(e);
+      if (why !== this.machinesError) console.log(`paddock-remote: hc machine ls failed: ${why}`);
+      this.machinesError = why;
     }
   }
 
@@ -182,7 +209,8 @@ export default class PaddockRemote extends View {
       }
       this.busy = false;
       this.slowAt = 0;
-      await this.poll();
+      try { await this.poll(); this.loopError = null; }
+      catch (e) { this.loopError = message(e); console.log(`paddock-remote: reading the remote failed: ${this.loopError}`); }
       cx.notify();
     });
   }
@@ -194,8 +222,9 @@ export default class PaddockRemote extends View {
     const plan = planOpen({
       address,
       spaceName: machine,
-      // Local spaces only: a space on another machine with this name is not ours.
-      spaces: spaces().filter((s) => !s.machine).map((s) => ({ id: s.id, name: s.name })),
+      // A local space the person named after the machine: not one on another machine, and not
+      // an unnamed one that only reads the same because its folder has that name.
+      spaces: spaces().filter((s) => !s.machine && s.named).map((s) => ({ id: s.id, name: s.name })),
       terminals: terminals().map((t) => ({ address: t.address, argv: t.argv })),
     });
     if (plan.kind === "focus") run("pane.focus", { terminal: plan.terminal });
@@ -265,6 +294,7 @@ export default class PaddockRemote extends View {
             .on_click((_e, cx) => this.reconnect(cx))
             .child("Reconnect"))))
       .when(head.kind !== "ok", (el) => el.child(div().px(16).pb(6).text_size(11.5).text_color(t.muted).child(head.line)))
+      .when(Boolean(this.loopError), (el) => el.child(div().px(16).pb(6).text_size(11.5).text_color(t.blocked).child(`Reading the remote failed: ${this.loopError}`)))
       .when(Boolean(this.actionError), (el) => el.child(div().px(16).pb(6).text_size(11.5).text_color(t.blocked).child(this.actionError)))
       .when(count === 0 && head.kind === "ok" && this.lastOkAt !== null, (el) => el.child(div().px(16).text_size(12).text_color(t.dim).child(`No agents on ${machine}.`)))
       .child(v_flex().id("ra-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(rows));
